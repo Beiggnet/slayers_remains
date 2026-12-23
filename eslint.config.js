@@ -1,8 +1,10 @@
+import path from 'node:path';
 import js from '@eslint/js';
 import prettier from 'eslint-config-prettier';
 import reactHooks from 'eslint-plugin-react-hooks';
 import { defineConfig, globalIgnores } from 'eslint/config';
 import tseslint from 'typescript-eslint';
+import frontBoundary from './eslint/front-boundary.js';
 
 /** Interdit d'importer les modules qui correspondent à l'un des motifs. */
 const forbidImports = (group, message) => ({
@@ -28,17 +30,15 @@ export default defineConfig(
     extends: [tseslint.configs.disableTypeChecked],
   },
   {
-    files: ['apps/web/**/*.{ts,tsx}'],
+    files: ['apps/web/**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}'],
     extends: [reactHooks.configs.flat.recommended],
-    rules: forbidImports(
-      [
-        '@slayers-remains/rules',
-        '@slayers-remains/rules/*',
-        '**/packages/rules/**',
-        '**/apps/server/**',
+    plugins: { 'slayers-remains': { rules: { 'front-boundary': frontBoundary } } },
+    rules: {
+      'slayers-remains/front-boundary': [
+        'error',
+        { root: path.join(import.meta.dirname, 'apps/web') },
       ],
-      'Le front affiche ce que le serveur envoie : il ne doit connaître ni le moteur de règles ni le code du serveur.',
-    ),
+    },
   },
   {
     files: ['packages/rules/**/*.ts'],
