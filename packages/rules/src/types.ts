@@ -43,6 +43,9 @@ export interface RoundResult {
   readonly played: Readonly<Record<PlayerSlot, PlayedCard>>;
   /** `null` en cas d'égalité. */
   readonly winner: PlayerSlot | null;
-  /** Points marqués par le gagnant : 0 à égalité, 2 avec DOUBLE, sinon 1. */
+  /**
+   * Points marqués par le gagnant : 2 avec DOUBLE, sinon 1. Vaut 0 à égalité, ou quand REMOVAL bat
+   * BEATER, car la partie est alors gagnée sans compter les points.
+   */
   readonly points: number;
 }
