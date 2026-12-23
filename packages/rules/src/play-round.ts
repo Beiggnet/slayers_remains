@@ -6,6 +6,8 @@ import {
   isPowerCancelled,
   isRoundReversed,
   pointsForWinningCard,
+  preparesBoost,
+  preparesReveal,
 } from './powers.js';
 import type {
   GameOutcome,
@@ -17,6 +19,7 @@ import type {
 } from './types.js';
 
 const WINNING_SCORE = 4;
+const BOOST_BONUS = 2;
 
 /** Joue une manche et renvoie la partie mise à jour, sans modifier celle reçue. */
 export function playRound(
@@ -26,10 +29,19 @@ export function playRound(
 ): { readonly game: GameState; readonly round: RoundResult } {
   assertLegalPlay(game, card1, card2);
 
-  const round = resolveRound(card1, card2);
+  const round = resolveRound(game.players, card1, card2);
+  const { PLAYER_1, PLAYER_2 } = round.played;
   const players = {
-    PLAYER_1: updatePlayer(game.players.PLAYER_1, card1, pointsFor('PLAYER_1', round)),
-    PLAYER_2: updatePlayer(game.players.PLAYER_2, card2, pointsFor('PLAYER_2', round)),
+    PLAYER_1: {
+      ...updateHandAndScore('PLAYER_1', game, round),
+      hasBoost: preparesBoost(PLAYER_1),
+      seesOpponentCard: preparesReveal(PLAYER_1, PLAYER_2),
+    },
+    PLAYER_2: {
+      ...updateHandAndScore('PLAYER_2', game, round),
+      hasBoost: preparesBoost(PLAYER_2),
+      seesOpponentCard: preparesReveal(PLAYER_2, PLAYER_1),
+    },
   };
 
   return {
@@ -48,10 +60,14 @@ function assertLegalPlay(game: GameState, card1: Card, card2: Card): void {
   }
 }
 
-function resolveRound(card1: Card, card2: Card): RoundResult {
+function resolveRound(
+  { PLAYER_1, PLAYER_2 }: GameState['players'],
+  card1: Card,
+  card2: Card,
+): RoundResult {
   const played = {
-    PLAYER_1: toPlayedCard(card1, card2),
-    PLAYER_2: toPlayedCard(card2, card1),
+    PLAYER_1: toPlayedCard(PLAYER_1, card1, card2),
+    PLAYER_2: toPlayedCard(PLAYER_2, card2, card1),
   };
 
   const removalWinner = findRemovalWinner(played);
@@ -63,10 +79,10 @@ function resolveRound(card1: Card, card2: Card): RoundResult {
   return { played, winner, points: winner === null ? 0 : pointsForWinningCard(played[winner]) };
 }
 
-function toPlayedCard(card: Card, oppositeCard: Card): PlayedCard {
+function toPlayedCard(player: PlayerState, card: Card, oppositeCard: Card): PlayedCard {
   return {
     card,
-    finalValue: CARD_VALUES[card],
+    finalValue: CARD_VALUES[card] + (player.hasBoost ? BOOST_BONUS : 0),
     isPowerCancelled: isPowerCancelled(card, oppositeCard),
   };
 }
@@ -86,15 +102,15 @@ function compareValues(value1: number, value2: number): PlayerSlot | null {
   return value1 > value2 ? 'PLAYER_1' : 'PLAYER_2';
 }
 
-function pointsFor(slot: PlayerSlot, round: RoundResult): number {
-  return round.winner === slot ? round.points : 0;
-}
-
-function updatePlayer(player: PlayerState, playedCard: Card, points: number): PlayerState {
+function updateHandAndScore(
+  slot: PlayerSlot,
+  game: GameState,
+  round: RoundResult,
+): Pick<PlayerState, 'hand' | 'score'> {
+  const { hand, score } = game.players[slot];
   return {
-    ...player,
-    hand: player.hand.filter((card) => card !== playedCard),
-    score: player.score + points,
+    hand: hand.filter((card) => card !== round.played[slot].card),
+    score: round.winner === slot ? score + round.points : score,
   };
 }
 

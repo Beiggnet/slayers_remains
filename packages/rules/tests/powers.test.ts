@@ -1,6 +1,6 @@
 import type { Card } from '@slayers-remains/shared';
 import { describe, expect, it } from 'vitest';
-import { initGame, playRound } from '../src/index.js';
+import { initGame, playRound, type GameState } from '../src/index.js';
 import { playGame } from './play-game.js';
 
 function playFirstRound(card1: Card, card2: Card) {
@@ -81,5 +81,77 @@ describe('CANCEL', () => {
     const { round } = playFirstRound('CANCEL', 'BEATER');
     expect(round.winner).toBe('PLAYER_2');
     expect(round.played.PLAYER_2.isPowerCancelled).toBe(false);
+  });
+});
+
+describe('BOOST', () => {
+  it("ajoute 2 à la carte suivante, même s'il a perdu sa manche", () => {
+    const { round } = playRound(playGame(['BOOST', 'BEATER']), 'CANCEL', 'BOOST');
+    expect(round.played.PLAYER_1.finalValue).toBe(7);
+    expect(round.played.PLAYER_2.finalValue).toBe(6);
+    expect(round.winner).toBe('PLAYER_1');
+  });
+
+  it('ne sert que pour une carte', () => {
+    const game = playGame(['BOOST', 'BEATER'], ['CANCEL', 'REVEAL']);
+    expect(playRound(game, 'DOUBLE', 'REVERSE').round.played.PLAYER_1.finalValue).toBe(4);
+  });
+
+  it('ne donne aucun bonus si CANCEL était en face', () => {
+    const game = playGame(['BOOST', 'CANCEL']);
+    expect(playRound(game, 'BEATER', 'REVEAL').round.played.PLAYER_1.finalValue).toBe(7);
+  });
+
+  it('garde un bonus déjà acquis face à CANCEL', () => {
+    const { round } = playRound(playGame(['BOOST', 'BEATER']), 'DOUBLE', 'CANCEL');
+    expect(round.played.PLAYER_1).toEqual({
+      card: 'DOUBLE',
+      finalValue: 6,
+      isPowerCancelled: true,
+    });
+    expect(round).toMatchObject({ winner: 'PLAYER_1', points: 1 });
+  });
+
+  it('ne protège pas BEATER de REMOVAL, même à 9', () => {
+    const { game, round } = playRound(playGame(['REVEAL', 'BOOST']), 'REMOVAL', 'BEATER');
+    expect(round.played.PLAYER_2.finalValue).toBe(9);
+    expect(game.outcome).toEqual({ winner: 'PLAYER_1', reason: 'REMOVAL' });
+  });
+
+  it('est un handicap quand la manche est inversée', () => {
+    const game = playGame(['BOOST', 'BEATER']);
+    expect(playRound(game, 'REVERSE', 'DOUBLE').round.winner).toBe('PLAYER_2');
+  });
+
+  it("n'inverse la manche qu'une fois entre deux REVERSE : 3 bat 5", () => {
+    const { round } = playRound(playGame(['BOOST', 'BEATER']), 'REVERSE', 'REVERSE');
+    expect(round.played.PLAYER_1.finalValue).toBe(5);
+    expect(round.winner).toBe('PLAYER_2');
+  });
+});
+
+describe('REVEAL', () => {
+  function whoSeesOpponentCard({ players: { PLAYER_1, PLAYER_2 } }: GameState) {
+    return [PLAYER_1.seesOpponentCard, PLAYER_2.seesOpponentCard];
+  }
+
+  it("montre la prochaine carte adverse à celui qui l'a posé, même s'il a perdu", () => {
+    expect(whoSeesOpponentCard(playGame(['REVEAL', 'BOOST']))).toEqual([true, false]);
+    expect(whoSeesOpponentCard(playGame(['BOOST', 'REVEAL']))).toEqual([false, true]);
+  });
+
+  it("ne dure qu'une manche", () => {
+    expect(whoSeesOpponentCard(playGame(['REVEAL', 'BOOST'], ['DOUBLE', 'REVERSE']))).toEqual([
+      false,
+      false,
+    ]);
+  });
+
+  it('ne montre rien si les deux joueurs le posent en même temps', () => {
+    expect(whoSeesOpponentCard(playGame(['REVEAL', 'REVEAL']))).toEqual([false, false]);
+  });
+
+  it('ne montre rien si CANCEL était en face', () => {
+    expect(whoSeesOpponentCard(playGame(['REVEAL', 'CANCEL']))).toEqual([false, false]);
   });
 });

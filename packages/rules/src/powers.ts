@@ -29,6 +29,16 @@ export function pointsForWinningCard(played: PlayedCard): number {
   return hasActivePower(played, 'DOUBLE') ? 2 : 1;
 }
 
+/** Vrai si la prochaine carte du joueur recevra le bonus de BOOST. */
+export function preparesBoost(played: PlayedCard): boolean {
+  return hasActivePower(played, 'BOOST');
+}
+
+/** Vrai si le joueur verra la prochaine carte adverse. Deux cartes REVEAL s'annulent. */
+export function preparesReveal(played: PlayedCard, oppositePlayed: PlayedCard): boolean {
+  return hasActivePower(played, 'REVEAL') && !hasActivePower(oppositePlayed, 'REVEAL');
+}
+
 function hasActivePower(played: PlayedCard, power: Card): boolean {
   return played.card === power && !played.isPowerCancelled;
 }
