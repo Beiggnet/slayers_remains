@@ -19,6 +19,8 @@ export interface PlayerState {
  */
 export interface GameState {
   readonly players: Readonly<Record<PlayerSlot, PlayerState>>;
+  /** Manches déjà jouées, dans l'ordre. */
+  readonly rounds: readonly RoundResult[];
   /** `null` tant que la partie continue. */
   readonly outcome: GameOutcome | null;
 }

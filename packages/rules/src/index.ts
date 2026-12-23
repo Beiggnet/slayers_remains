@@ -1,2 +1,9 @@
-// Le moteur de règles sera ajouté à l'étape suivante. Voir « Règles du jeu » dans CLAUDE.md.
-export {};
+export { initGame } from './init-game.js';
+export type {
+  GameOutcome,
+  GameState,
+  PlayedCard,
+  PlayerSlot,
+  PlayerState,
+  RoundResult,
+} from './types.js';
