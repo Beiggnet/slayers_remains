@@ -2,7 +2,8 @@ node_modules/
 dist/
 *.tsbuildinfo
 apps/server/src/generated/
-.env
+.env*
+!.env.example
 *.log
 .claude/
 CLAUDE.md

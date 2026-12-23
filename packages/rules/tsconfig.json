@@ -1,7 +1,9 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "rootDir": "src", "outDir": "dist", "types": [] },
-  "references": [{ "path": "../shared" }],
-  "include": ["src"],
-  "exclude": ["src/**/*.test.ts"]
+  "compilerOptions": {
+    "types": [],
+    "composite": false,
+    "noEmit": true
+  },
+  "include": ["src"]
 }

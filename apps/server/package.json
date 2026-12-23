@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "prisma generate && prisma migrate deploy && tsc -b && concurrently -k -n tsc,node \"tsc -b --watch --preserveWatchOutput\" \"node --watch dist/main.js\"",
-    "build": "prisma generate && tsc -b",
-    "typecheck": "prisma generate && tsc -b",
+    "dev": "prisma generate && prisma migrate deploy && tsc -b tsconfig.build.json && concurrently -k -n tsc,node \"tsc -b tsconfig.build.json --watch --preserveWatchOutput\" \"node --watch dist/main.js\"",
+    "build": "prisma generate && tsc -b tsconfig.build.json",
+    "typecheck": "prisma generate && tsc -b tsconfig.build.json && tsc -p .",
     "test": "vitest run",
     "db:migrate": "prisma migrate dev"
   },

@@ -4,5 +4,5 @@
 **/dist
 **/*.tsbuildinfo
 apps/server/src/generated
-.env
+**/.env*
 **/*.log

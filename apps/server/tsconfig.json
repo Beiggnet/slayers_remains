@@ -1,14 +1,12 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "rootDir": "src",
-    "outDir": "dist",
     "types": ["node"],
     "experimentalDecorators": true,
     "emitDecoratorMetadata": true,
-    "useDefineForClassFields": false
+    "useDefineForClassFields": false,
+    "composite": false,
+    "noEmit": true
   },
-  "references": [{ "path": "../../packages/shared" }, { "path": "../../packages/rules" }],
-  "include": ["src"],
-  "exclude": ["src/**/*.test.ts"]
+  "include": ["src", "prisma.config.ts"]
 }
