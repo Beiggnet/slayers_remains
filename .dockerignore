@@ -1,5 +1,6 @@
 .git
 .claude
+rapports
 **/node_modules
 **/dist
 **/*.tsbuildinfo

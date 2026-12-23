@@ -6,4 +6,5 @@ apps/server/src/generated/
 !.env.example
 *.log
 .claude/
+rapports/
 CLAUDE.md
