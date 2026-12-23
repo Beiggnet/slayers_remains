@@ -1,0 +1,10 @@
+packages:
+  - apps/*
+  - packages/*
+
+# pnpm bloque les scripts d'installation des dépendances sauf accord explicite.
+allowBuilds:
+  '@prisma/engines': true
+  prisma: true
+  # Accélération facultative : le paquet fonctionne sans.
+  msgpackr-extract: false

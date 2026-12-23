@@ -1,0 +1,35 @@
+{
+  "name": "@slayers-remains/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "prisma generate && prisma migrate deploy && tsc -b && concurrently -k -n tsc,node \"tsc -b --watch --preserveWatchOutput\" \"node --watch dist/main.js\"",
+    "build": "prisma generate && tsc -b",
+    "typecheck": "prisma generate && tsc -b",
+    "test": "vitest run",
+    "db:migrate": "prisma migrate dev"
+  },
+  "dependencies": {
+    "@colyseus/core": "^0.18.30",
+    "@colyseus/schema": "^5.0.53",
+    "@colyseus/ws-transport": "^0.18.5",
+    "@nestjs/common": "^12.7.6",
+    "@nestjs/core": "^12.7.6",
+    "@nestjs/platform-express": "^12.7.6",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "@slayers-remains/rules": "workspace:*",
+    "@slayers-remains/shared": "workspace:*",
+    "@thallesp/nestjs-better-auth": "^2.8.1",
+    "better-auth": "^1.7.31",
+    "express": "^5.3.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "concurrently": "^10.1.0",
+    "prisma": "^7.10.1"
+  }
+}

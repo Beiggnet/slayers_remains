@@ -1,2 +1,2 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Fins de ligne identiques sous Windows et Linux.
+* text=auto eol=lf

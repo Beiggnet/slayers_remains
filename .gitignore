@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.tsbuildinfo
+apps/server/src/generated/
+.env
+*.log
+.claude/
+CLAUDE.md

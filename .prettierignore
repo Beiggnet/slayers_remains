@@ -1,0 +1,6 @@
+dist/
+apps/server/src/generated/
+apps/server/prisma/migrations/
+pnpm-lock.yaml
+.claude/
+*.md

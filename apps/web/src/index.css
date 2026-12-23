@@ -1,0 +1,29 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+
+main {
+  max-width: 24rem;
+  margin: 4rem auto;
+  padding: 0 1rem;
+}
+
+dl > div {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid light-dark(#ddd, #444);
+}
+
+dd {
+  margin: 0;
+}
+
+dd[data-status='ok'] {
+  color: light-dark(#17692f, #6fd58c);
+}
+
+dd[data-status='error'] {
+  color: light-dark(#b3261e, #ff9a92);
+}
