@@ -9,12 +9,20 @@ export const GAME_ROOM = 'game';
 export const PLAY_CARD = 'play-card';
 /** Message du serveur vers un seul client : PrivateView. */
 export const PRIVATE_VIEW = 'private-view';
-/** Fermeture d'une connexion remplacée par une plus récente du même joueur. */
+/**
+ * Fermeture d'une connexion remplacée par une plus récente du même joueur. Le client ne doit pas
+ * réessayer : il reprendrait la place à son tour.
+ */
 export const SEAT_REPLACED_CODE = 4100;
+/** Fermeture du salon par le serveur, par exemple si le créateur n'est pas revenu à temps. */
+export const ROOM_CLOSED_CODE = 4101;
 
 /** Options de create() et joinById(). */
 export interface JoinGameOptions {
-  /** 32 caractères hexadécimaux tirés par le navigateur. Secret : ne jamais le renvoyer. */
+  /**
+   * 32 caractères hexadécimaux tirés par le navigateur, une clé par partie. La même clé rend sa place
+   * au joueur qui revient. Secret : ne jamais la renvoyer.
+   */
   seatKey: string;
 }
 
@@ -27,6 +35,7 @@ export interface PlayCardMessage {
 /** Ce que les deux joueurs savent d'un joueur. */
 export interface PlayerView {
   score: number;
+  /** Faux aussi quand la place est libre, avant le début. */
   isConnected: boolean;
   absenceSecondsLeft: number;
   /** A posé une carte, sans dire laquelle. */

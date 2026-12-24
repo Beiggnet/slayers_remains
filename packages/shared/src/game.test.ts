@@ -1,4 +1,4 @@
-import { expectTypeOf, test } from 'vitest';
+import { expect, expectTypeOf, test } from 'vitest';
 import type { Card } from './cards.js';
 import type {
   FinishedGameView,
@@ -11,8 +11,15 @@ import type {
   RevealingGameView,
   SettledRound,
 } from './game.js';
+import { ROOM_CLOSED_CODE, SEAT_REPLACED_CODE } from './game.js';
 
-// Ces lignes ne vérifient que des types : seul `pnpm typecheck` peut les faire échouer. Elles
+test('les deux codes de fermeture sont fixes et distincts', () => {
+  // Le client s'arrête sur les deux, mais n'affiche pas le même message.
+  expect(SEAT_REPLACED_CODE).toBe(4100);
+  expect(ROOM_CLOSED_CODE).toBe(4101);
+});
+
+// Les tests suivants ne vérifient que des types : seul `pnpm typecheck` peut les faire échouer. Ils
 // réussissent toujours pendant `pnpm test`.
 //
 // Pour remplacer un champ `never`, il faut d'abord le retirer avec Omit. Avec

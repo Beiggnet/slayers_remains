@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { once } from 'node:events';
+import { createServer, request } from 'node:http';
+import type { AddressInfo, Socket } from 'node:net';
 import { inspect } from 'node:util';
-import { CloseCode, ErrorCode, matchMaker, Protocol, Server } from '@colyseus/core';
+import { ClientState, CloseCode, ErrorCode, matchMaker, Protocol, Server } from '@colyseus/core';
 import { Client, type Room } from '@colyseus/sdk';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import { Logger } from '@nestjs/common';
@@ -17,6 +18,9 @@ import {
   type PlayerView,
   PRIVATE_VIEW,
   type PrivateView,
+  type RevealedCard,
+  ROOM_CLOSED_CODE,
+  SEAT_REPLACED_CODE,
 } from '@slayers-remains/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { GameRoom } from './game.room.js';
@@ -28,6 +32,11 @@ import { GameRoom } from './game.room.js';
 const REAL_ROOM = 'real-game';
 /** Salon dont seul le temps est piloté : le hasard est celui de GameRoom. */
 const TIMED_ROOM = 'timed-game';
+/** Salon dont une place réservée expire vite, pour ne pas attendre les 15 secondes habituelles. */
+const SHORT_ROOM = 'short-game';
+
+const SLOTS: readonly PlayerSlot[] = ['PLAYER_1', 'PLAYER_2'];
+const MINUTE = 60_000;
 
 /** Remplace randomInt de node:crypto quand `draw` est défini. */
 const crypto = vi.hoisted(() => ({ draw: null as ((max: number) => number) | null }));
@@ -71,11 +80,17 @@ class TestRoom extends TimedRoom {
   }
 }
 
+class ShortRoom extends TimedRoom {
+  override seatReservationTimeout = 0.05;
+}
+
 let port = 0;
 let gameServer: Server;
 const openClients: TestClient[] = [];
 const seatKeys: string[] = [];
 const logs: string[] = [];
+/** Tout ce que les clients du test ont reçu : trames, réponses HTTP et erreurs. */
+const received: (Uint8Array | string)[] = [];
 /** Cartes admises dans les journaux du test en cours. À ne remplir que pour une raison connue. */
 const expectedLoggedCards: Card[] = [];
 
@@ -89,7 +104,9 @@ class RecordingClient extends Client {
     super(`http://127.0.0.1:${port}`, {
       fetchFn: async (input: string | URL | Request, init?: RequestInit) => {
         const response = await fetch(input, init);
-        this.httpBodies.push(await response.clone().text());
+        const body = await response.clone().text();
+        this.httpBodies.push(body);
+        received.push(body);
         return response;
       },
     });
@@ -106,7 +123,9 @@ class RecordingClient extends Client {
       const { events } = room.connection;
       const { onmessage } = events;
       events.onmessage = (event: { data: ArrayBuffer }) => {
-        this.frames.push(new Uint8Array(event.data.slice(0)));
+        const frame = new Uint8Array(event.data.slice(0));
+        this.frames.push(frame);
+        received.push(frame);
         onmessage?.(event);
       };
     };
@@ -151,9 +170,10 @@ class TestClient {
     });
   }
 
-  /** Coupe la connexion sans départ volontaire. */
-  drop(): void {
+  /** Coupe la connexion sans départ volontaire, puis attend que le salon l'ait remarqué. */
+  async drop(): Promise<void> {
     this.room.connection.close();
+    await disconnected(this.room.roomId, this.room.sessionId);
   }
 
   /** Ce qui est arrivé depuis l'appel précédent, réponses aux pings exclues. */
@@ -182,6 +202,115 @@ class TestClient {
   }
 }
 
+/** Client modifié : il occupe sa place, mais ne confirme son entrée que par confirm(). */
+class SilentClient {
+  readonly frames: Uint8Array[] = [];
+  private pongs = 0;
+
+  private constructor(
+    private readonly socket: WebSocket,
+    private readonly roomId: string,
+    private readonly sessionId: string,
+  ) {
+    socket.binaryType = 'arraybuffer';
+    socket.onmessage = ({ data }) => {
+      const frame = new Uint8Array(data as ArrayBuffer);
+      received.push(frame);
+      if (frame[0] === Protocol.PING) {
+        this.pongs++;
+      } else {
+        this.frames.push(frame);
+      }
+    };
+  }
+
+  /** Se connecte et attend l'accord du serveur. */
+  static async open({ reservation }: Reserved): Promise<SilentClient> {
+    const { processId, roomId, sessionId } = reservation;
+    const url = `ws://127.0.0.1:${port}/${processId}/${roomId}?sessionId=${sessionId}`;
+    const client = new SilentClient(new WebSocket(url), roomId, sessionId);
+    await eventually(() => expect(client.codes).toEqual([Protocol.JOIN_ROOM]));
+    return client;
+  }
+
+  get codes(): (number | undefined)[] {
+    return this.frames.map(([code]) => code);
+  }
+
+  /** Même aller-retour que TestClient.sync(), possible aussi avant la confirmation. */
+  async sync(): Promise<void> {
+    const expected = this.pongs + 1;
+    this.socket.send(new Uint8Array([Protocol.PING]));
+    await eventually(() => expect(this.pongs).toBe(expected));
+  }
+
+  /** Confirme l'entrée et attend la vue privée. */
+  async confirm(): Promise<void> {
+    this.socket.send(new Uint8Array([Protocol.JOIN_ROOM]));
+    await this.sync();
+    serverRoom(this.roomId).tick(0);
+    await this.sync();
+  }
+
+  async drop(): Promise<void> {
+    this.socket.close();
+    await disconnected(this.roomId, this.sessionId);
+  }
+}
+
+/**
+ * Connexion confirmée, écrite octet par octet : le WebSocket de Node refuse d'envoyer 1001, le code
+ * d'une page quittée, et ne sait pas mourir sans prévenir.
+ */
+class RawConnection {
+  private constructor(
+    private readonly socket: Socket,
+    readonly sessionId: string,
+  ) {
+    socket.on('error', () => undefined);
+    socket.resume();
+  }
+
+  static async open({ reservation }: Reserved): Promise<RawConnection> {
+    const { processId, roomId, sessionId } = reservation;
+    const upgrade = request({
+      host: '127.0.0.1',
+      port,
+      path: `/${processId}/${roomId}?sessionId=${sessionId}`,
+      headers: {
+        connection: 'Upgrade',
+        upgrade: 'websocket',
+        'sec-websocket-version': '13',
+        'sec-websocket-key': randomBytes(16).toString('base64'),
+      },
+    }).end();
+    const [, socket] = (await once(upgrade, 'upgrade')) as [unknown, Socket];
+    const connection = new RawConnection(socket, sessionId);
+
+    const { clients } = serverRoom(roomId);
+    const state = () => clients.find((client) => client.sessionId === sessionId)?.state;
+    await eventually(() => expect(state()).toBe(ClientState.JOINING));
+    connection.write(0x82, [Protocol.JOIN_ROOM]);
+    await eventually(() => expect(state()).toBe(ClientState.JOINED));
+    return connection;
+  }
+
+  /** Ferme la connexion avec ce code, comme un navigateur. */
+  close(code: number): void {
+    this.write(0x88, [code >> 8, code & 0xff]);
+  }
+
+  /** Coupe le socket sans prévenir. */
+  destroy(): void {
+    this.socket.destroy();
+  }
+
+  /** Trame WebSocket courte. Un masque de zéros est permis et laisse le contenu tel quel. */
+  private write(type: number, payload: number[]): void {
+    this.socket.write(Uint8Array.from([type, 0x80 | payload.length, 0, 0, 0, 0, ...payload]));
+  }
+}
+
 /**
  * Cartes nommées en clair dans des octets ou du texte. Les lettres voisines comptent : REVEAL n'est
  * pas trouvé dans REVEALING.
@@ -193,6 +322,14 @@ function cardsIn(...sources: (Uint8Array | string)[]): Card[] {
   );
 }
 
+/** Clés du test présentes dans ces octets ou ce texte, en hexadécimal ou en binaire. */
+function seatKeysIn(...sources: (Uint8Array | string)[]): string[] {
+  const buffers = sources.map((source) => Buffer.from(source));
+  return seatKeys.filter((seatKey) =>
+    buffers.some((bytes) => bytes.includes(seatKey) || bytes.includes(Buffer.from(seatKey, 'hex'))),
+  );
+}
+
 function newSeatKey(): string {
   const seatKey = randomBytes(16).toString('hex');
   seatKeys.push(seatKey);
@@ -201,46 +338,144 @@ function newSeatKey(): string {
 
 async function createGame(options: object = { seatKey: newSeatKey() }, roomName = GAME_ROOM) {
   const recorder = new RecordingClient();
-  return new TestClient(recorder, await recorder.create(roomName, options));
+  return firstView(new TestClient(recorder, await recorder.create(roomName, options)));
 }
 
 async function joinGame(code: string, options: object = { seatKey: newSeatKey() }) {
   const recorder = new RecordingClient();
-  return new TestClient(recorder, await recorder.joinById(code, options));
+  return firstView(new TestClient(recorder, await recorder.joinById(code, options)));
+}
+
+/** Attend la première vue privée, qui part au battement suivant la confirmation du client. */
+async function firstView(client: TestClient): Promise<TestClient> {
+  await client.sync();
+  const room: unknown = matchMaker.getLocalRoomById(client.room.roomId);
+  if (room instanceof TimedRoom) {
+    room.tick(0);
+    await client.sync();
+  } else {
+    await eventually(() => expect(client.privateViews).not.toEqual([]));
+  }
+  return client;
+}
+
+type Reserved = Awaited<ReturnType<typeof reserveSeat>>;
+
+/** Première moitié d'une entrée : la place est réservée, mais la connexion n'est pas ouverte. */
+async function reserveSeat(code: string, seatKey = newSeatKey()) {
+  const recorder = new RecordingClient();
+  const response = await recorder.http.post(`/matchmake/joinById/${code}`, { body: { seatKey } });
+  return {
+    recorder,
+    reservation: response.data as Parameters<Client['consumeSeatReservation']>[0],
+  };
+}
+
+async function openSilently(code: string, seatKey?: string): Promise<SilentClient> {
+  return SilentClient.open(await reserveSeat(code, seatKey));
+}
+
+/** Rend l'erreur d'une entrée qui doit échouer. */
+async function refusal(entry: Promise<unknown>): Promise<unknown> {
+  const error = await entry.then(
+    () => new Error("L'entrée aurait dû être refusée."),
+    (reason: unknown) => reason,
+  );
+  received.push(inspect(error, { depth: 6 }));
+  return error;
 }
 
 /** Essaie d'entrer et rend l'erreur reçue, avec tout ce que le client a vu passer. */
 async function failToJoin(code: string, options: object) {
   const recorder = new RecordingClient();
-  const error: unknown = await recorder.joinById(code, options).then(
-    () => new Error("L'entrée aurait dû être refusée."),
-    (reason: unknown) => reason,
+  return { error: await refusal(recorder.joinById(code, options)), recorder };
+}
+
+/** Attend que le salon ait traité la fin de cette connexion. */
+async function disconnected(code: string, sessionId: string): Promise<void> {
+  const { clients } = serverRoom(code);
+  await eventually(() =>
+    expect(clients.map((client) => client.sessionId)).not.toContain(sessionId),
   );
-  return { error, recorder };
+}
+
+/** Empêche le serveur de fermer cette connexion, comme si elle ne répondait plus. */
+function freeze(room: GameRoom, { room: { sessionId } }: TestClient): void {
+  const client = room.clients.find((candidate) => candidate.sessionId === sessionId);
+  if (client === undefined) {
+    throw new Error('Connexion introuvable.');
+  }
+  vi.spyOn(client, 'leave').mockImplementation(() => undefined);
+}
+
+function closeCode({ room }: TestClient): Promise<number> {
+  return new Promise((resolve) => room.onLeave(resolve));
+}
+
+/** Le code disparaît dès que la fermeture commence, sans attendre la fin du salon. */
+async function isOpen(code: string): Promise<boolean> {
+  return matchMaker.driver.has(code);
+}
+
+async function expectClosed(code: string, seatKey = newSeatKey()): Promise<void> {
+  expect(await isOpen(code)).toBe(false);
+  await eventually(() => expect(matchMaker.getLocalRoomById(code)).toBeUndefined());
+  const { error } = await failToJoin(code, { seatKey });
+  expect(error).toMatchObject({ code: ErrorCode.MATCHMAKE_INVALID_ROOM_ID });
 }
 
 function serverRoom(code: string): TestRoom {
   return matchMaker.getLocalRoomById(code) as TestRoom;
 }
 
+/** Le premier, puis le second, puis le premier : chacun voit l'effet des messages de l'autre. */
+async function settleBoth(first: TestClient, second: TestClient): Promise<void> {
+  await first.sync();
+  await second.sync();
+  await first.sync();
+}
+
 /** Partie à deux, déjà commencée. `news()` attend que chacun ait tout reçu. */
 async function startGame(roomName = GAME_ROOM) {
-  const host = await createGame(undefined, roomName);
+  const keys: Record<PlayerSlot, string> = { PLAYER_1: newSeatKey(), PLAYER_2: newSeatKey() };
+  const host = await createGame({ seatKey: keys.PLAYER_1 }, roomName);
   const code = host.room.roomId;
-  const guest = await joinGame(code);
-  const settle = async () => {
-    // L'hôte d'abord, puis l'invité, puis l'hôte : chacun voit l'effet des messages de l'autre.
-    await host.sync();
-    await guest.sync();
-    await host.sync();
-  };
+  const guest = await joinGame(code, { seatKey: keys.PLAYER_2 });
+  const settle = () => settleBoth(host, guest);
   const news = async () => {
     await settle();
     return { host: host.takeNews(), guest: guest.takeNews() };
   };
   await news();
   const clients: Record<PlayerSlot, TestClient> = { PLAYER_1: host, PLAYER_2: guest };
-  return { code, host, guest, clients, room: serverRoom(code), settle, news };
+  return { code, keys, host, guest, clients, room: serverRoom(code), settle, news };
+}
+
+/** Partie créée, dont le créateur est connecté et attend. */
+async function startWaiting() {
+  const keys: Record<PlayerSlot, string> = { PLAYER_1: newSeatKey(), PLAYER_2: newSeatKey() };
+  const host = await createGame({ seatKey: keys.PLAYER_1 });
+  const code = host.room.roomId;
+  return { code, keys, host, room: serverRoom(code) };
+}
+
+/** Revient à sa place avec la même clé, comme après un rechargement de la page. */
+function comeBack(
+  { code, keys }: { code: string; keys: Record<PlayerSlot, string> },
+  slot: PlayerSlot,
+): Promise<TestClient> {
+  return joinGame(code, { seatKey: keys[slot] });
+}
+
+function opponentOf(slot: PlayerSlot): PlayerSlot {
+  return slot === 'PLAYER_1' ? 'PLAYER_2' : 'PLAYER_1';
+}
+
+/** Range par place la valeur de ce joueur, puis celle de son adversaire. */
+function bySlot<T>(slot: PlayerSlot, own: T, other: T): Record<PlayerSlot, T> {
+  return slot === 'PLAYER_1'
+    ? { PLAYER_1: own, PLAYER_2: other }
+    : { PLAYER_1: other, PLAYER_2: own };
 }
 
 /** Joue des manches complètes, [carte de l'hôte, carte de l'invité], révélation comprise. */
@@ -277,7 +512,19 @@ function without(...cards: Card[]): Card[] {
   return CARDS.filter((card) => !cards.includes(card));
 }
 
-function eventually(assertion: () => void): Promise<void> {
+/** Vue privée d'un joueur qui n'a encore rien posé. */
+function privateView(slot: PlayerSlot, view: Partial<PrivateView> = {}): PrivateView {
+  return {
+    slot,
+    hand: [...CARDS],
+    playedCard: null,
+    opponentCard: null,
+    hasBoost: false,
+    ...view,
+  };
+}
+
+function eventually(assertion: () => void | Promise<void>): Promise<void> {
   return vi.waitFor(assertion, { timeout: 3_000, interval: 5 });
 }
 
@@ -291,6 +538,7 @@ beforeAll(async () => {
   gameServer.define(GAME_ROOM, TestRoom);
   gameServer.define(REAL_ROOM, GameRoom);
   gameServer.define(TIMED_ROOM, TimedRoom);
+  gameServer.define(SHORT_ROOM, ShortRoom);
   await gameServer.listen(0, '127.0.0.1');
   port = (httpServer.address() as AddressInfo).port;
 });
@@ -311,25 +559,26 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  const codes = openClients.map(({ room }) => room.roomId);
-  openClients.forEach(({ room }) => room.connection.isOpen && room.connection.close());
-  // Un salon vide se ferme tout seul.
-  await eventually(() =>
-    codes.forEach((code) => expect(matchMaker.getLocalRoomById(code)).toBeUndefined()),
-  );
+  try {
+    // Un salon vide reste ouvert pour un retour : il faut le fermer.
+    await Promise.all(matchMaker.disconnectAll());
+    openClients.forEach(({ room }) => room.connection.isOpen && room.connection.close());
 
-  // Pour tous les tests : les journaux ne contiennent aucune clé, ni aucune carte en dehors de
-  // l'exception que le test a déclarée dans expectedLoggedCards.
-  const allLogs = logs.join('\n');
-  expect(cardsIn(allLogs)).toEqual(expectedLoggedCards);
-  expect(seatKeys.filter((seatKey) => allLogs.includes(seatKey))).toEqual([]);
-
-  openClients.length = 0;
-  seatKeys.length = 0;
-  logs.length = 0;
-  expectedLoggedCards.length = 0;
-  crypto.draw = null;
-  vi.restoreAllMocks();
+    // Pour tous les tests : les journaux ne contiennent aucune clé, ni aucune carte en dehors de
+    // l'exception que le test a déclarée dans expectedLoggedCards. Aucun client ne reçoit de clé.
+    expect(cardsIn(...logs)).toEqual(expectedLoggedCards);
+    expect(seatKeysIn(...logs)).toEqual([]);
+    expect(seatKeysIn(...received)).toEqual([]);
+  } finally {
+    // Toujours : un test en échec ne doit pas en faire échouer d'autres.
+    openClients.length = 0;
+    seatKeys.length = 0;
+    logs.length = 0;
+    received.length = 0;
+    expectedLoggedCards.length = 0;
+    crypto.draw = null;
+    vi.restoreAllMocks();
+  }
 });
 
 describe('entrer dans une partie', () => {
@@ -339,7 +588,12 @@ describe('entrer dans une partie', () => {
     await host.sync();
 
     expect(code).toMatch(/^[A-HJKMNP-Z2-9]{6}$/);
-    expect(host.state).toMatchObject({ phase: 'WAITING', secondsLeft: 0, rounds: [] });
+    expect(host.state).toStrictEqual({
+      phase: 'WAITING',
+      secondsLeft: 0,
+      players: { PLAYER_1: player({}), PLAYER_2: player({ isConnected: false }) },
+      rounds: [],
+    });
 
     const guest = await joinGame(code);
     await guest.sync();
@@ -389,6 +643,8 @@ describe('entrer dans une partie', () => {
     ['objet', { seatKey: { length: 32 } }],
   ])('clé refusée à la création et à l’arrivée : %s', async (_, options) => {
     await expect(createGame(options)).rejects.toMatchObject({ code: ErrorCode.AUTH_FAILED });
+    // Personne n'a pris de place : le salon se ferme tout seul.
+    await eventually(async () => expect(await matchMaker.query({})).toEqual([]));
 
     const host = await createGame();
     const { error } = await failToJoin(host.room.roomId, options);
@@ -400,30 +656,27 @@ describe('entrer dans une partie', () => {
     expect(guest.privateViews[0]?.slot).toBe('PLAYER_2');
   });
 
-  test('une clé déjà prise est refusée et ne prend pas la seconde place', async () => {
-    const seatKey = newSeatKey();
-    const host = await createGame({ seatKey });
-    const { error, recorder } = await failToJoin(host.room.roomId, { seatKey });
-    await host.sync();
+  test('une clé déjà prise rend la même place, sans prendre la seconde', async () => {
+    const game = await startWaiting();
+    const closed = closeCode(game.host);
+    const host = await comeBack(game, 'PLAYER_1');
 
-    expect(error).toMatchObject({ code: ErrorCode.AUTH_FAILED });
-    expect(recorder.messages).toEqual([]);
+    expect(await closed).toBe(SEAT_REPLACED_CODE);
     expect(host.state.phase).toBe('WAITING');
+    expect(host.privateViews).toStrictEqual([privateView('PLAYER_1')]);
 
-    const guest = await joinGame(host.room.roomId);
-    await guest.sync();
+    const guest = await joinGame(game.code);
     expect(guest.state.phase).toBe('PLAYING');
+    expect(guest.privateViews).toStrictEqual([privateView('PLAYER_2')]);
   });
 
-  test('le refus est le même pour une clé mal formée, déjà prise ou en trop', async () => {
-    const seatKey = newSeatKey();
-    const code = (await createGame({ seatKey })).room.roomId;
+  test('le refus est le même pour une clé mal formée ou en trop', async () => {
+    const code = (await createGame()).room.roomId;
     const malformed = await failToJoin(code, { seatKey: 'abc' });
-    const taken = await failToJoin(code, { seatKey });
     await joinGame(code);
     const third = await failToJoin(code, { seatKey: newSeatKey() });
 
-    for (const { error, recorder } of [malformed, taken, third]) {
+    for (const { error, recorder } of [malformed, third]) {
       expect(error).toMatchObject({ code: ErrorCode.AUTH_FAILED, message: 'Entrée refusée.' });
       expect(recorder.frames).toEqual(malformed.recorder.frames);
     }
@@ -457,17 +710,19 @@ describe('entrer dans une partie', () => {
     },
   );
 
-  test.each([
-    ['les deux joueurs présents', false],
-    ['un joueur absent', true],
-  ])('un troisième joueur est refusé sans rien recevoir, %s', async (_, isHostAbsent) => {
-    const { code, host, guest, news } = await startGame();
+  test.each<[string, PlayerSlot | null]>([
+    ['les deux joueurs présents', null],
+    ['PLAYER_1 absent', 'PLAYER_1'],
+    ['PLAYER_2 absent', 'PLAYER_2'],
+  ])('un troisième joueur est refusé sans rien recevoir, %s', async (_, absent) => {
+    const { code, host, clients, news } = await startGame();
     host.play(0, 'DOUBLE');
     await news();
-    if (isHostAbsent) {
-      host.drop();
-      await eventually(() => expect(guest.state.players.PLAYER_1.isConnected).toBe(false));
+    if (absent !== null) {
+      await clients[absent].drop();
     }
+    const guest = clients[absent === 'PLAYER_2' ? 'PLAYER_1' : 'PLAYER_2'];
+    await guest.sync();
     const before = guest.state;
 
     const { error, recorder } = await failToJoin(code, { seatKey: newSeatKey() });
@@ -478,6 +733,38 @@ describe('entrer dans une partie', () => {
     expect(recorder.messages).toEqual([]);
     expect(guest.state).toStrictEqual(before);
   });
+
+  test.each(SLOTS)(
+    "les clés d'un autre salon sont refusées, salon complet puis %s absent",
+    async (absent) => {
+      const other = await startGame();
+      const { code, clients, news } = await startGame();
+      const present = clients[opponentOf(absent)];
+      clients[absent].play(0, 'DOUBLE');
+      await news();
+
+      const expectRefusals = async () => {
+        const before = present.state;
+        for (const seatKey of Object.values(other.keys)) {
+          const { error, recorder } = await failToJoin(code, { seatKey });
+          expect(error).toMatchObject({ code: ErrorCode.AUTH_FAILED });
+          expect(recorder.frames.map(([frameCode]) => frameCode)).toEqual([Protocol.ERROR]);
+        }
+        await present.sync();
+        expect(present.takeNews()).toEqual({ shared: [], views: [] });
+        expect(present.state).toStrictEqual(before);
+      };
+      await expectRefusals();
+      await clients[absent].sync();
+      expect(clients[absent].takeNews()).toEqual({ shared: [], views: [] });
+
+      await clients[absent].drop();
+      await present.sync();
+      present.takeNews();
+      expect(present.state.players[absent].isConnected).toBe(false);
+      await expectRefusals();
+    },
+  );
 
   test("la partie n'est trouvable que par son code", async () => {
     const host = await createGame();
@@ -525,6 +812,19 @@ describe('entrer dans une partie', () => {
 });
 
 describe('anti-triche sur les octets reçus', () => {
+  /** Manche 1 : ce joueur perd DOUBLE contre CANCEL. Prouve aussi que le détecteur la trouve. */
+  async function loseDouble(
+    { clients, room, settle }: Awaited<ReturnType<typeof startGame>>,
+    slot: PlayerSlot,
+  ): Promise<void> {
+    clients[slot].play(0, 'DOUBLE');
+    clients[opponentOf(slot)].play(0, 'CANCEL');
+    await settle();
+    expect(cardsIn(...clients[slot].takeNews().shared)).toEqual(['DOUBLE', 'CANCEL']);
+    room.tick(4_000);
+    await settle();
+  }
+
   test('une carte est invisible avant la révélation et après avoir été recachée', async () => {
     const { host, guest, room, news } = await startGame();
     const inHand: PrivateView = {
@@ -727,44 +1027,31 @@ describe('anti-triche sur les octets reçus', () => {
     },
   );
 
-  test("aucun joueur ne reçoit la clé de l'autre, ni la sienne", async () => {
-    const { host, guest, room, settle } = await startGame();
+  test('aucune clé ne sort du serveur, retours et refus compris', async () => {
+    const game = await startGame();
+    const { code, host, guest, room, settle } = game;
     host.play(0, 'DOUBLE');
     guest.play(0, 'BOOST');
     await settle();
     room.tick(4_000);
-    await settle();
+    await host.drop();
+    const back = await comeBack(game, 'PLAYER_1');
+    await comeBack(game, 'PLAYER_2');
+    await failToJoin(code, { seatKey: newSeatKey() });
+    await failToJoin('AAAAAA', { seatKey: game.keys.PLAYER_1 });
+    await back.sync();
 
-    expect(seatKeys).toHaveLength(2);
-    for (const { recorder } of [host, guest]) {
-      const bytes = Buffer.concat(recorder.frames);
-      for (const seatKey of seatKeys) {
-        expect(bytes.includes(seatKey)).toBe(false);
-        expect(bytes.includes(Buffer.from(seatKey, 'hex'))).toBe(false);
-        expect(recorder.httpBodies.join()).not.toContain(seatKey);
-      }
-    }
+    // Toutes les clés sont cherchées ici et, pour chaque test, dans afterEach.
+    expect(seatKeys).toHaveLength(3);
+    expect(received.length).toBeGreaterThan(20);
+    expect(seatKeysIn(...received)).toEqual([]);
+    expect(logs.join()).toContain('Entrée refusée.');
+    expect(seatKeysIn(...logs)).toEqual([]);
   });
 
   test("l'état complet envoyé en cours de partie ne contient aucune carte cachée", async () => {
-    const host = await createGame();
-    const code = host.room.roomId;
-    const room = serverRoom(code);
-
-    // Client modifié : il réserve sa place, se connecte, mais ne confirme pas son entrée.
-    const reservation = (await fetch(`http://127.0.0.1:${port}/matchmake/joinById/${code}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ seatKey: newSeatKey() }),
-    }).then((response) => response.json())) as { processId: string; sessionId: string };
-    const { processId, sessionId } = reservation;
-    const socket = new WebSocket(
-      `ws://127.0.0.1:${port}/${processId}/${code}?sessionId=${sessionId}`,
-    );
-    socket.binaryType = 'arraybuffer';
-    const frames: Uint8Array[] = [];
-    socket.onmessage = ({ data }) => void frames.push(new Uint8Array(data as ArrayBuffer));
-    await eventually(() => expect(frames.map(([code]) => code)).toEqual([Protocol.JOIN_ROOM]));
+    const { code, host, room } = await startWaiting();
+    const guest = await openSilently(code);
 
     // Manche 1 : DOUBLE bat REMOVAL, tirée au hasard. Manche 2 : CANCEL est posée, pas révélée.
     host.play(0, 'DOUBLE');
@@ -775,26 +1062,101 @@ describe('anti-triche sur les octets reçus', () => {
     room.tick(4_000);
     host.play(1, 'CANCEL');
     await host.sync();
-    expect(frames).toHaveLength(1);
+    await guest.sync();
+    expect(guest.codes).toEqual([Protocol.JOIN_ROOM]);
 
-    socket.send(new Uint8Array([Protocol.JOIN_ROOM]));
-    await eventually(() => expect(frames).toHaveLength(3));
-    const [, fullState, queuedView] = frames;
-    expect(fullState?.[0]).toBe(Protocol.ROOM_STATE);
+    await guest.confirm();
+    expect(guest.codes).toEqual([Protocol.JOIN_ROOM, Protocol.ROOM_STATE, Protocol.ROOM_DATA]);
+    const [, fullState, view] = guest.frames;
     expect(cardsIn(fullState ?? '')).toEqual(['DOUBLE']);
-    // Une seule vue privée en attente, celle de l'arrivée : la main complète.
-    expect(queuedView?.[0]).toBe(Protocol.ROOM_DATA);
-    expect(cardsIn(queuedView ?? '')).toEqual(CARDS);
+    // Une seule vue privée, déjà à jour : sa main n'a plus REMOVAL.
+    expect(cardsIn(view ?? '')).toEqual(without('REMOVAL'));
+  });
 
-    // La vue à jour suit au battement suivant : sa main n'a plus REMOVAL.
+  test.each(SLOTS)(
+    'une carte recachée ne revient dans aucun octet après un retour de %s',
+    async (slot) => {
+      const game = await startGame();
+      const { room, clients } = game;
+      await loseDouble(game, slot);
+      await clients[slot].drop();
+
+      const back = await comeBack(game, slot);
+      room.tick(1_000);
+      await back.sync();
+      expect(back.state.rounds).toStrictEqual([bySlot(slot, 'HIDDEN', 'CANCEL')]);
+      expect(cardsIn(...back.recorder.frames)).toEqual(without('DOUBLE'));
+    },
+  );
+
+  test.each(SLOTS)(
+    'une confirmation tardive de %s ne donne pas la carte adverse recachée entre-temps',
+    async (slot) => {
+      const game = await startGame(TIMED_ROOM);
+      const { code, keys, room, clients, settle } = game;
+      const other = clients[opponentOf(slot)];
+      await loseDouble(game, slot);
+
+      clients[slot].play(1, 'REVEAL');
+      other.play(1, 'BEATER');
+      await settle();
+      room.tick(4_000);
+      other.play(2, 'DOUBLE');
+      await settle();
+      expect(clients[slot].privateViews.at(-1)?.opponentCard).toBe('DOUBLE');
+
+      await clients[slot].drop();
+      const back = await openSilently(code, keys[slot]);
+      // Dernière carte de sa main : BEATER, qui bat DOUBLE.
+      crypto.draw = (max) => max - 1;
+      other.takeNews();
+      room.tick(45_000);
+      await other.sync();
+      expect(cardsIn(...other.takeNews().shared)).toEqual(['DOUBLE', 'BEATER']);
+      room.tick(4_000);
+
+      await back.confirm();
+      expect(back.codes).toContain(Protocol.ROOM_DATA);
+      expect(cardsIn(...back.frames)).toEqual(without('REVEAL', 'DOUBLE'));
+    },
+  );
+
+  test.each(SLOTS)(
+    'une confirmation tardive de %s ne donne pas sa propre carte recachée entre-temps',
+    async (slot) => {
+      const { code, keys, room, clients, settle } = await startGame();
+      const other = clients[opponentOf(slot)];
+      clients[slot].play(0, 'DOUBLE');
+      await settle();
+      await clients[slot].drop();
+      const back = await openSilently(code, keys[slot]);
+
+      await other.sync();
+      other.takeNews();
+      other.play(0, 'CANCEL');
+      await other.sync();
+      expect(cardsIn(...other.takeNews().shared)).toEqual(['DOUBLE', 'CANCEL']);
+      room.tick(4_000);
+
+      await back.confirm();
+      expect(back.codes).toContain(Protocol.ROOM_DATA);
+      expect(cardsIn(...back.frames)).toEqual(without('DOUBLE'));
+    },
+  );
+
+  test.each(SLOTS)('avant sa confirmation, %s ne reçoit que JOIN_ROOM', async (slot) => {
+    const { code, keys, room, clients } = await startGame();
+    const other = clients[opponentOf(slot)];
+    await clients[slot].drop();
+    const back = await openSilently(code, keys[slot]);
+
     room.tick(1_000);
-    await eventually(() => expect(frames).toHaveLength(5));
-    expect(frames.slice(3).map(([code]) => code)).toEqual([
-      Protocol.ROOM_STATE_PATCH,
-      Protocol.ROOM_DATA,
-    ]);
-    expect(cardsIn(frames[4] ?? '')).toEqual(without('REMOVAL'));
-    socket.close();
+    other.play(0, 'DOUBLE');
+    await other.sync();
+    room.tick(1_000);
+    await back.sync();
+    expect(back.codes).toEqual([Protocol.JOIN_ROOM]);
+    expect(cardsIn(...back.frames)).toEqual([]);
   });
 });
 
@@ -858,11 +1220,7 @@ describe('messages reçus', () => {
 
     const guest = await joinGame(host.room.roomId);
     const room = serverRoom(host.room.roomId);
-    const settle = async () => {
-      await host.sync();
-      await guest.sync();
-      await host.sync();
-    };
+    const settle = () => settleBoth(host, guest);
     await settle();
     expect(host.state.players.PLAYER_1.hasPlayed).toBe(false);
 
@@ -953,13 +1311,13 @@ describe('messages reçus', () => {
     const host = await createGame(undefined, REAL_ROOM);
     const guest = await joinGame(host.room.roomId);
     await guest.sync();
-    const closeCode = new Promise<number>((resolve) => host.room.onLeave(resolve));
+    const closed = closeCode(host);
 
     for (let index = 0; index < 40; index++) {
       host.play(0, index === 0 ? 'DOUBLE' : 'BOOST');
     }
 
-    expect(await closeCode).toBe(CloseCode.WITH_ERROR);
+    expect(await closed).toBe(CloseCode.WITH_ERROR);
     await eventually(() =>
       expect(guest.state.players.PLAYER_1).toMatchObject({ isConnected: false, hasPlayed: true }),
     );
@@ -1006,8 +1364,9 @@ describe('temps', () => {
   test('le temps passe avant une déconnexion', async () => {
     const { host, guest, room } = await startGame();
     room.wait(45_000);
-    host.drop();
-    await eventually(() => expect(guest.state.players.PLAYER_1.isConnected).toBe(false));
+    await host.drop();
+    await guest.sync();
+    expect(guest.state.players.PLAYER_1.isConnected).toBe(false);
     // La manche était finie avant la coupure : rien n'est retiré du temps d'absence.
     expect(guest.state.phase).toBe('REVEALING');
     expect(guest.state.players.PLAYER_1.absenceSecondsLeft).toBe(75);
@@ -1042,7 +1401,7 @@ describe('temps', () => {
     });
   });
 
-  test('le vrai salon avance tout seul, chaque seconde', async () => {
+  test('le vrai salon avance tout seul', async () => {
     const host = await createGame(undefined, REAL_ROOM);
     const guest = await joinGame(host.room.roomId);
     await guest.sync();
@@ -1059,7 +1418,7 @@ describe('fin de partie et erreurs', () => {
     { absent: 'PLAYER_2', winner: 'PLAYER_1' },
   ])('$absent s’en va après avoir posé une carte', ({ absent, winner }) => {
     test('un départ volontaire fait perdre aussitôt', async () => {
-      const { code, clients, news } = await startGame();
+      const { code, clients, room, news } = await startGame();
       const opponent = clients[winner];
       clients[absent].play(0, 'DOUBLE');
       await news();
@@ -1078,8 +1437,13 @@ describe('fin de partie et erreurs', () => {
       expect(cardsIn(...shared)).toEqual([]);
       expect(views).toEqual([]);
 
+      // Le salon attend 75 secondes après le dernier départ.
+      room.tick(10 * MINUTE);
       await opponent.room.leave();
-      await eventually(() => expect(matchMaker.getLocalRoomById(code)).toBeUndefined());
+      room.tick(74_999);
+      expect(await isOpen(code)).toBe(true);
+      room.tick(1);
+      await expectClosed(code);
     });
 
     test('une déconnexion met le jeu en pause, puis fait perdre après 75 secondes', async () => {
@@ -1087,8 +1451,7 @@ describe('fin de partie et erreurs', () => {
       const opponent = clients[winner];
       clients[absent].play(0, 'DOUBLE');
       await news();
-      clients[absent].drop();
-      await eventually(() => expect(opponent.state.players[absent].isConnected).toBe(false));
+      await clients[absent].drop();
 
       room.tick(74_000);
       await opponent.sync();
@@ -1120,23 +1483,15 @@ describe('fin de partie et erreurs', () => {
     });
   });
 
-  test('un créateur parti pendant une arrivée est absent, et non un adversaire fantôme', async () => {
-    const host = await createGame();
-    const code = host.room.roomId;
-    // La place réservée garde le salon ouvert pendant le départ du créateur.
-    const recorder = new RecordingClient();
-    const reservation = await recorder.http.post(`/matchmake/joinById/${code}`, {
-      body: { seatKey: newSeatKey() },
-    });
-    await host.room.leave();
-    const guest = new TestClient(
-      recorder,
-      await recorder.consumeSeatReservation(
-        reservation.data as Parameters<Client['consumeSeatReservation']>[0],
-      ),
-    );
-    await guest.sync();
-    expect(guest.state.players.PLAYER_1.isConnected).toBe(false);
+  test("un créateur parti pendant une arrivée ferme le salon, et l'invité est refusé", async () => {
+    const { code, host } = await startWaiting();
+    const { recorder, reservation } = await reserveSeat(code);
+    expect(await host.room.leave()).toBe(CloseCode.CONSENTED);
+
+    const error = await refusal(recorder.consumeSeatReservation(reservation));
+    expect(error).toMatchObject({ code: ErrorCode.MATCHMAKE_EXPIRED });
+    expect(recorder.frames.map(([frameCode]) => frameCode)).toEqual([Protocol.ERROR]);
+    await expectClosed(code);
   });
 
   test('une partie complète se joue jusqu’au bout', async () => {
@@ -1238,5 +1593,936 @@ describe('fin de partie et erreurs', () => {
     room.tick(1);
     await settle();
     expect(guest.state.phase).toBe('REVEALING');
+  });
+});
+
+describe('retour en jeu', () => {
+  test.each(SLOTS)('%s garde sa place malgré trois coupures pendant son retour', async (slot) => {
+    const game = await startGame();
+    const { code, keys, room, clients } = game;
+    clients[slot].play(0, 'DOUBLE');
+    await clients[slot].sync();
+    await clients[slot].drop();
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const reserved = await reserveSeat(code, keys[slot]);
+      // Sans connexion ouverte, il est encore absent.
+      room.tick(10_000);
+      await (await SilentClient.open(reserved)).drop();
+    }
+
+    const back = await comeBack(game, slot);
+    expect(back.state).toStrictEqual({
+      phase: 'PLAYING',
+      secondsLeft: 45,
+      players: bySlot(
+        slot,
+        player({ hasPlayed: true, absenceSecondsLeft: 45 }),
+        player({ mustPlay: true }),
+      ),
+      rounds: [],
+    });
+    expect(back.privateViews).toStrictEqual([
+      privateView(slot, { hand: without('DOUBLE'), playedCard: 'DOUBLE' }),
+    ]);
+    room.tick(1_000);
+    await back.sync();
+    expect(back.state.secondsLeft).toBe(44);
+    expect(back.state.players[slot].absenceSecondsLeft).toBe(45);
+  });
+
+  test("une coupure pendant la première entrée de l'invité ne lui fait pas perdre sa place", async () => {
+    const game = await startWaiting();
+    await (await openSilently(game.code, game.keys.PLAYER_2)).drop();
+    game.room.tick(10_000);
+
+    const guest = await comeBack(game, 'PLAYER_2');
+    expect(guest.privateViews).toStrictEqual([privateView('PLAYER_2')]);
+    expect(guest.state).toStrictEqual({
+      phase: 'PLAYING',
+      secondsLeft: 45,
+      players: {
+        PLAYER_1: player({ mustPlay: true }),
+        PLAYER_2: player({ mustPlay: true, absenceSecondsLeft: 65 }),
+      },
+      rounds: [],
+    });
+  });
+
+  // 1001 : page rechargée ou onglet fermé. 1000 : fermeture normale. Seul 4000 est un départ.
+  describe.each([1000, 1001])('connexion fermée avec %i', (closingCode) => {
+    test.each(SLOTS)('%s est absent en pleine partie, puis reprend sa place', async (slot) => {
+      const game = await startGame();
+      const { code, keys, room, clients } = game;
+      const opponent = clients[opponentOf(slot)];
+      const connection = await RawConnection.open(await reserveSeat(code, keys[slot]));
+      await disconnected(code, clients[slot].room.sessionId);
+
+      const onLeave = vi.spyOn(room, 'onLeave');
+      connection.close(closingCode);
+      await disconnected(code, connection.sessionId);
+      expect(onLeave.mock.lastCall?.[1]).toBe(closingCode);
+
+      room.tick(10_000);
+      await opponent.sync();
+      const state = (isConnected: boolean) => ({
+        phase: 'PLAYING',
+        secondsLeft: 45,
+        players: bySlot(
+          slot,
+          player({ mustPlay: true, isConnected, absenceSecondsLeft: 65 }),
+          player({ mustPlay: true }),
+        ),
+        rounds: [],
+      });
+      expect(opponent.state).toStrictEqual(state(false));
+
+      const back = await comeBack(game, slot);
+      expect(back.state).toStrictEqual(state(true));
+      expect(back.privateViews).toStrictEqual([privateView(slot)]);
+    });
+
+    test('le créateur en attente garde son salon et sa place', async () => {
+      const game = await startWaiting();
+      const { code, keys, room, host } = game;
+      const connection = await RawConnection.open(await reserveSeat(code, keys.PLAYER_1));
+      await disconnected(code, host.room.sessionId);
+
+      const onLeave = vi.spyOn(room, 'onLeave');
+      connection.close(closingCode);
+      await disconnected(code, connection.sessionId);
+      expect(onLeave.mock.lastCall?.[1]).toBe(closingCode);
+      expect(room.state.players.PLAYER_1.isConnected).toBe(false);
+      room.tick(MINUTE);
+      expect(await isOpen(code)).toBe(true);
+
+      const back = await comeBack(game, 'PLAYER_1');
+      expect(back.state.phase).toBe('WAITING');
+      expect(back.state.players.PLAYER_1).toStrictEqual(player({}));
+      expect(back.privateViews).toStrictEqual([privateView('PLAYER_1')]);
+    });
+  });
+
+  test.each(SLOTS)(
+    'le socket de %s est détruit pendant que le serveur envoie, puis il revient',
+    async (slot) => {
+      const game = await startGame();
+      const { code, keys, room, clients } = game;
+      const connection = await RawConnection.open(await reserveSeat(code, keys[slot]));
+      await disconnected(code, clients[slot].room.sessionId);
+      const onLeave = vi.spyOn(room, 'onLeave');
+
+      connection.destroy();
+      // Le serveur ne l'a pas encore remarqué : il envoie la révélation et une nouvelle main.
+      room.tick(45_000);
+      room.tick(1_000);
+      expect(onLeave).not.toHaveBeenCalled();
+      await disconnected(code, connection.sessionId);
+      expect(onLeave.mock.lastCall?.[1]).toBe(CloseCode.ABNORMAL_CLOSURE);
+      expect(logs).toEqual([]);
+
+      room.tick(10_000);
+      const back = await comeBack(game, slot);
+      expect(back.state).toStrictEqual({
+        phase: 'REVEALING',
+        secondsLeft: 3,
+        players: bySlot(
+          slot,
+          player({ hasPlayed: true, absenceSecondsLeft: 65 }),
+          player({ hasPlayed: true }),
+        ),
+        rounds: [],
+        revealedRound: {
+          PLAYER_1: { card: 'REMOVAL', finalValue: 1 },
+          PLAYER_2: { card: 'REMOVAL', finalValue: 1 },
+        },
+      });
+      expect(back.privateViews).toStrictEqual([privateView(slot, { hand: without('REMOVAL') })]);
+    },
+  );
+
+  interface Moment {
+    moment: string;
+    /** Manche déjà jouée. Partout, la carte du joueur qui revient, puis celle de l'adversaire. */
+    firstRound?: [Card, Card];
+    /** Cartes posées ensuite, dans l'ordre. */
+    then: { own?: Card; other?: Card };
+    phase?: 'PLAYING' | 'REVEALING';
+    rounds?: [Card | 'HIDDEN', Card | 'HIDDEN'][];
+    revealed?: [RevealedCard, RevealedCard];
+    own: Partial<PlayerView>;
+    other: Partial<PlayerView>;
+    view: Partial<PrivateView>;
+  }
+  const moments: Moment[] = [
+    {
+      moment: 'après avoir posé sa carte',
+      then: { own: 'DOUBLE' },
+      own: { hasPlayed: true },
+      other: { mustPlay: true },
+      view: { hand: without('DOUBLE'), playedCard: 'DOUBLE' },
+    },
+    {
+      moment: 'avec un +2',
+      firstRound: ['BOOST', 'BOOST'],
+      then: {},
+      rounds: [['HIDDEN', 'HIDDEN']],
+      own: { mustPlay: true },
+      other: { mustPlay: true },
+      view: { hand: without('BOOST'), hasBoost: true },
+    },
+    {
+      moment: "pendant l'attente après son REVEAL",
+      firstRound: ['REVEAL', 'BOOST'],
+      then: {},
+      rounds: [['HIDDEN', 'BOOST']],
+      own: {},
+      other: { score: 1, mustPlay: true },
+      view: { hand: without('REVEAL') },
+    },
+    {
+      moment: 'pendant son choix après son REVEAL',
+      firstRound: ['REVEAL', 'BOOST'],
+      then: { other: 'DOUBLE' },
+      rounds: [['HIDDEN', 'BOOST']],
+      own: { mustPlay: true },
+      other: { score: 1, hasPlayed: true },
+      view: { hand: without('REVEAL'), opponentCard: 'DOUBLE' },
+    },
+    {
+      moment: 'pendant que l’adversaire voit sa carte',
+      firstRound: ['BOOST', 'REVEAL'],
+      then: { own: 'DOUBLE' },
+      rounds: [['BOOST', 'HIDDEN']],
+      own: { score: 1, hasPlayed: true },
+      other: { mustPlay: true },
+      view: { hand: without('BOOST', 'DOUBLE'), playedCard: 'DOUBLE' },
+    },
+    {
+      moment: 'pendant la révélation',
+      then: { own: 'CANCEL', other: 'DOUBLE' },
+      phase: 'REVEALING',
+      revealed: [
+        { card: 'CANCEL', finalValue: 5 },
+        { card: 'DOUBLE', finalValue: 4 },
+      ],
+      own: { score: 1, hasPlayed: true },
+      other: { hasPlayed: true },
+      view: { hand: without('CANCEL') },
+    },
+  ];
+
+  describe.each(moments)('$moment', ({ firstRound, then, rounds = [], revealed, ...expected }) => {
+    test.each(SLOTS)('%s retrouve tout, et son adversaire ne reçoit rien de plus', async (slot) => {
+      const game = await startGame();
+      const { room, clients, settle } = game;
+      const opponent = clients[opponentOf(slot)];
+      if (firstRound !== undefined) {
+        const cards = bySlot(slot, ...firstRound);
+        await playRounds(game, [[cards.PLAYER_1, cards.PLAYER_2]]);
+      }
+      const round = rounds.length;
+      if (then.own !== undefined) {
+        clients[slot].play(round, then.own);
+        await settle();
+      }
+      if (then.other !== undefined) {
+        opponent.play(round, then.other);
+        await settle();
+      }
+
+      room.tick(1_000);
+      await clients[slot].drop();
+      room.tick(10_000);
+      await opponent.sync();
+      opponent.takeNews();
+      const back = await comeBack(game, slot);
+      await opponent.sync();
+
+      const secondsLeft = expected.phase === 'REVEALING' ? 3 : 44;
+      const state = {
+        phase: expected.phase ?? 'PLAYING',
+        secondsLeft,
+        players: bySlot(
+          slot,
+          player({ ...expected.own, absenceSecondsLeft: 65 }),
+          player(expected.other),
+        ),
+        rounds: rounds.map((cards) => bySlot<Card | 'HIDDEN'>(slot, ...cards)),
+        ...(revealed && { revealedRound: bySlot(slot, ...revealed) }),
+      };
+      expect(back.state).toStrictEqual(state);
+      expect(back.privateViews).toStrictEqual([privateView(slot, expected.view)]);
+
+      // Un seul changement chez l'adversaire : la présence.
+      expect(opponent.state).toStrictEqual(state);
+      const { shared, views } = opponent.takeNews();
+      expect(shared).toHaveLength(1);
+      expect(cardsIn(...shared)).toEqual([]);
+      expect(views).toEqual([]);
+
+      // Le minuteur reprend, et l'absence ne baisse plus.
+      room.tick(1_000);
+      await back.sync();
+      expect(back.state).toStrictEqual({ ...state, secondsLeft: secondsLeft - 1 });
+    });
+  });
+
+  test.each(SLOTS)(
+    'une connexion plus récente de %s remplace l’ancienne, sans absence',
+    async (slot) => {
+      const game = await startGame();
+      const { room, clients } = game;
+      const old = clients[slot];
+      const opponent = clients[opponentOf(slot)];
+      const presences: boolean[] = [];
+      opponent.room.onStateChange(() => {
+        presences.push(opponent.state.players[slot].isConnected);
+      });
+
+      const closed = closeCode(old);
+      const current = await comeBack(game, slot);
+      expect(await closed).toBe(SEAT_REPLACED_CODE);
+      await disconnected(game.code, old.room.sessionId);
+      const frameCount = old.recorder.frames.length;
+
+      current.play(0, 'CANCEL');
+      await current.sync();
+      opponent.play(0, 'DOUBLE');
+      await settleBoth(opponent, current);
+      room.tick(4_000);
+      await settleBoth(opponent, current);
+
+      expect(opponent.state).toStrictEqual({
+        phase: 'PLAYING',
+        secondsLeft: 45,
+        players: bySlot(slot, player({ score: 1, mustPlay: true }), player({ mustPlay: true })),
+        rounds: [bySlot(slot, 'CANCEL', 'HIDDEN')],
+      });
+      expect(presences).toContain(true);
+      expect(presences).not.toContain(false);
+      expect(old.recorder.frames).toHaveLength(frameCount);
+    },
+  );
+
+  test.each(SLOTS)(
+    'une connexion remplacée de %s mais figée ne peut ni jouer, ni partir, ni voir une main',
+    async (slot) => {
+      const game = await startGame();
+      const { code, room, clients } = game;
+      const old = clients[slot];
+      freeze(room, old);
+      const current = await comeBack(game, slot);
+      await old.sync();
+      old.takeNews();
+
+      old.play(0, 'DOUBLE');
+      await old.sync();
+      await current.sync();
+      expect(current.state.players[slot].hasPlayed).toBe(false);
+      current.play(0, 'CANCEL');
+      await current.sync();
+      await old.sync();
+      expect(old.takeNews().views).toEqual([]);
+
+      void old.room.leave();
+      await disconnected(code, old.room.sessionId);
+      await current.sync();
+      expect(current.state).toStrictEqual({
+        phase: 'PLAYING',
+        secondsLeft: 45,
+        players: bySlot(slot, player({ hasPlayed: true }), player({ mustPlay: true })),
+        rounds: [],
+      });
+    },
+  );
+
+  test.each(SLOTS)(
+    '%s revient juste avant ses 75 secondes, et la partie continue',
+    async (slot) => {
+      const game = await startGame();
+      const { room, clients } = game;
+      await clients[slot].drop();
+      room.wait(74_999);
+      const back = await comeBack(game, slot);
+      room.tick(2_000);
+      await back.sync();
+
+      expect(back.state).toStrictEqual({
+        phase: 'PLAYING',
+        secondsLeft: 43,
+        players: bySlot(
+          slot,
+          player({ mustPlay: true, absenceSecondsLeft: 1 }),
+          player({ mustPlay: true }),
+        ),
+        rounds: [],
+      });
+    },
+  );
+
+  test.each(SLOTS)('%s revient à 75 secondes pile, et a déjà perdu', async (slot) => {
+    const game = await startGame();
+    await game.clients[slot].drop();
+    game.room.wait(75_000);
+    const back = await comeBack(game, slot);
+
+    expect(back.state).toStrictEqual({
+      phase: 'FINISHED',
+      secondsLeft: 0,
+      players: bySlot(slot, player({ isConnected: false, absenceSecondsLeft: 0 }), player({})),
+      rounds: [],
+      result: { winner: opponentOf(slot), reason: 'DISCONNECTION' },
+    });
+  });
+
+  test.each(SLOTS)(
+    'deux absents : %s revient juste avant 30 secondes, et la partie continue',
+    async (slot) => {
+      const game = await startGame();
+      await game.host.drop();
+      await game.guest.drop();
+      game.room.wait(29_999);
+      const back = await comeBack(game, slot);
+      game.room.tick(1_000);
+      await back.sync();
+
+      expect(back.state).toStrictEqual({
+        phase: 'PLAYING',
+        secondsLeft: 45,
+        players: bySlot(
+          slot,
+          player({ mustPlay: true, absenceSecondsLeft: 46 }),
+          player({ mustPlay: true, isConnected: false, absenceSecondsLeft: 45 }),
+        ),
+        rounds: [],
+      });
+    },
+  );
+
+  test('deux absents pendant 30 secondes : chacun revient voir la partie annulée', async () => {
+    const game = await startGame();
+    await game.host.drop();
+    await game.guest.drop();
+    game.room.wait(30_000);
+
+    for (const slot of SLOTS) {
+      const back = await comeBack(game, slot);
+      const absent = player({ isConnected: false, absenceSecondsLeft: 45 });
+      expect(back.state).toStrictEqual({
+        phase: 'FINISHED',
+        secondsLeft: 0,
+        players: { PLAYER_1: absent, PLAYER_2: absent },
+        rounds: [],
+        result: { winner: 'NONE', reason: 'BOTH_ABSENT' },
+      });
+      expect(back.privateViews).toStrictEqual([privateView(slot)]);
+    }
+  });
+
+  const normalEnds: {
+    rounds: [Card, Card][];
+    scores: [number, number];
+    settled: [Card | 'HIDDEN', Card | 'HIDDEN'][];
+    hands: [Card[], Card[]];
+    result: GameResult;
+  }[] = [
+    {
+      rounds: [['BEATER', 'REMOVAL']],
+      // La partie est gagnée sans marquer de point.
+      scores: [0, 0],
+      settled: [['HIDDEN', 'REMOVAL']],
+      hands: [without('BEATER'), without('REMOVAL')],
+      result: { winner: 'PLAYER_2', reason: 'REMOVAL' },
+    },
+    {
+      rounds: [
+        ['DOUBLE', 'REVEAL'],
+        ['CANCEL', 'REVERSE'],
+        ['BEATER', 'DOUBLE'],
+      ],
+      scores: [4, 0],
+      settled: [
+        ['DOUBLE', 'HIDDEN'],
+        ['CANCEL', 'HIDDEN'],
+        ['BEATER', 'HIDDEN'],
+      ],
+      hands: [without('DOUBLE', 'CANCEL', 'BEATER'), without('REVEAL', 'REVERSE', 'DOUBLE')],
+      result: { winner: 'PLAYER_1', reason: 'SCORE' },
+    },
+    {
+      rounds: [
+        ['REMOVAL', 'REMOVAL'],
+        ['REVEAL', 'REVEAL'],
+        ['REVERSE', 'REVERSE'],
+        ['BEATER', 'BEATER'],
+        ['CANCEL', 'DOUBLE'],
+        ['BOOST', 'CANCEL'],
+        ['DOUBLE', 'BOOST'],
+      ],
+      scores: [2, 1],
+      settled: [
+        ['HIDDEN', 'HIDDEN'],
+        ['HIDDEN', 'HIDDEN'],
+        ['HIDDEN', 'HIDDEN'],
+        ['HIDDEN', 'HIDDEN'],
+        ['CANCEL', 'HIDDEN'],
+        ['BOOST', 'HIDDEN'],
+        ['HIDDEN', 'BOOST'],
+      ],
+      hands: [[], []],
+      result: { winner: 'PLAYER_1', reason: 'NO_CARDS_LEFT' },
+    },
+  ];
+
+  describe.each(normalEnds)('après la fin $result.reason', (end) => {
+    test.each(SLOTS)('%s revient voir le résultat, sans carte recachée', async (slot) => {
+      const game = await startGame();
+      const { clients } = game;
+      const opponent = clients[opponentOf(slot)];
+      await playRounds(game, end.rounds);
+      await clients[slot].drop();
+      await opponent.sync();
+      opponent.takeNews();
+
+      const back = await comeBack(game, slot);
+      await opponent.sync();
+      expect(back.state).toStrictEqual({
+        phase: 'FINISHED',
+        secondsLeft: 0,
+        players: {
+          PLAYER_1: player({ score: end.scores[0] }),
+          PLAYER_2: player({ score: end.scores[1] }),
+        },
+        rounds: end.settled.map(([PLAYER_1, PLAYER_2]) => ({ PLAYER_1, PLAYER_2 })),
+        result: end.result,
+      });
+      const visible = end.settled.flat();
+      expect(cardsIn(...back.takeNews().shared)).toEqual(
+        CARDS.filter((card) => visible.includes(card)),
+      );
+      const hand = end.hands[slot === 'PLAYER_1' ? 0 : 1];
+      expect(back.privateViews).toStrictEqual([privateView(slot, { hand })]);
+      expect(opponent.takeNews()).toEqual({ shared: [], views: [] });
+    });
+  });
+
+  describe.each(SLOTS)('après la fin, %s revient', (slot) => {
+    test.each([
+      ['sa carte posée', slot],
+      ['la carte posée par son adversaire', opponentOf(slot)],
+    ])('%s n’a jamais été révélée : elle reste secrète', async (_, author) => {
+      const game = await startGame();
+      const { room, clients, settle } = game;
+      const opponent = clients[opponentOf(slot)];
+      const cards = bySlot<Card>(slot, 'CANCEL', 'DOUBLE');
+      await playRounds(game, [[cards.PLAYER_1, cards.PLAYER_2]]);
+      clients[author].play(1, 'BEATER');
+      await settle();
+      expect(opponent.state.players[author].hasPlayed).toBe(true);
+      await clients[slot].drop();
+      room.tick(75_000);
+      await opponent.sync();
+      opponent.takeNews();
+
+      const back = await comeBack(game, slot);
+      await opponent.sync();
+      expect(back.state).toStrictEqual({
+        phase: 'FINISHED',
+        secondsLeft: 0,
+        players: bySlot(
+          slot,
+          player({ score: 1, isConnected: false, absenceSecondsLeft: 0 }),
+          player({}),
+        ),
+        rounds: [bySlot(slot, 'CANCEL', 'HIDDEN')],
+        result: { winner: opponentOf(slot), reason: 'DISCONNECTION' },
+      });
+      expect(cardsIn(...back.takeNews().shared)).toEqual(['CANCEL']);
+      expect(back.privateViews).toStrictEqual([privateView(slot, { hand: without('CANCEL') })]);
+      expect(opponent.takeNews()).toEqual({ shared: [], views: [] });
+    });
+  });
+});
+
+describe("attente d'un adversaire", () => {
+  test("l'invité attend le créateur coupé, et la partie commence à son retour", async () => {
+    const game = await startWaiting();
+    await game.host.drop();
+    const guest = await comeBack(game, 'PLAYER_2');
+    game.room.tick(100_000);
+    await guest.sync();
+
+    expect(guest.state).toStrictEqual({
+      phase: 'WAITING',
+      secondsLeft: 0,
+      players: { PLAYER_1: player({ isConnected: false }), PLAYER_2: player({}) },
+      rounds: [],
+    });
+    expect(guest.privateViews).toStrictEqual([privateView('PLAYER_2')]);
+    expect(cardsIn(...guest.takeNews().shared)).toEqual([]);
+
+    const host = await comeBack(game, 'PLAYER_1');
+    await guest.sync();
+    const started = {
+      phase: 'PLAYING',
+      secondsLeft: 45,
+      players: { PLAYER_1: player({ mustPlay: true }), PLAYER_2: player({ mustPlay: true }) },
+      rounds: [],
+    };
+    expect(host.state).toStrictEqual(started);
+    expect(guest.state).toStrictEqual(started);
+    expect(host.privateViews).toStrictEqual([privateView('PLAYER_1')]);
+    expect(cardsIn(...guest.takeNews().shared, ...host.takeNews().shared)).toEqual([]);
+  });
+
+  test("une carte envoyée par l'invité en attente est ignorée", async () => {
+    const game = await startWaiting();
+    await game.host.drop();
+    const guest = await comeBack(game, 'PLAYER_2');
+    guest.play(0, 'DOUBLE');
+    await guest.sync();
+    await comeBack(game, 'PLAYER_1');
+    await guest.sync();
+
+    expect(guest.state.players.PLAYER_2).toStrictEqual(player({ mustPlay: true }));
+    expect(guest.privateViews).toStrictEqual([privateView('PLAYER_2')]);
+  });
+
+  test('un départ simple du créateur ferme le salon aussitôt', async () => {
+    const { code, host } = await startWaiting();
+    expect(await host.room.leave()).toBe(CloseCode.CONSENTED);
+    await expectClosed(code);
+  });
+
+  test('un départ du créateur après un retour ferme le salon aussitôt', async () => {
+    const game = await startWaiting();
+    await game.host.drop();
+    game.room.tick(MINUTE);
+    const host = await comeBack(game, 'PLAYER_1');
+    expect(await host.room.leave()).toBe(CloseCode.CONSENTED);
+    await expectClosed(game.code, game.keys.PLAYER_1);
+  });
+
+  test("le départ d'une ancienne connexion figée du créateur ne ferme pas le salon", async () => {
+    const game = await startWaiting();
+    freeze(game.room, game.host);
+    const host = await comeBack(game, 'PLAYER_1');
+    void game.host.room.leave();
+    await disconnected(game.code, game.host.room.sessionId);
+
+    expect(await isOpen(game.code)).toBe(true);
+    await host.sync();
+    expect(host.state.players.PLAYER_1.isConnected).toBe(true);
+  });
+
+  test('un salon en cours de fermeture refuse une place déjà réservée', async () => {
+    const game = await startWaiting();
+    // Une ancienne connexion figée et une place réservée retardent la fin du salon.
+    freeze(game.room, game.host);
+    const host = await comeBack(game, 'PLAYER_1');
+    const { recorder, reservation } = await reserveSeat(game.code);
+    await host.room.leave();
+    expect(matchMaker.getLocalRoomById(game.code)).toBeDefined();
+
+    const error = await refusal(recorder.consumeSeatReservation(reservation));
+    expect(error).toMatchObject({ code: ErrorCode.MATCHMAKE_EXPIRED, message: 'Partie fermée.' });
+    expect(recorder.frames.map(([frameCode]) => frameCode)).toEqual([Protocol.ERROR]);
+    await expectClosed(game.code);
+  });
+
+  test('le salon du créateur coupé est gardé 6 minutes pile', async () => {
+    const { code, host, room } = await startWaiting();
+    // Connecté, il peut attendre sans limite.
+    room.tick(60 * MINUTE);
+    await host.drop();
+    room.tick(6 * MINUTE - 1);
+    expect(await isOpen(code)).toBe(true);
+    room.tick(1);
+    await expectClosed(code);
+  });
+
+  test('les 6 minutes repartent de zéro à chaque coupure du créateur', async () => {
+    const game = await startWaiting();
+    await game.host.drop();
+    game.room.tick(5 * MINUTE);
+    const host = await comeBack(game, 'PLAYER_1');
+    await host.drop();
+    game.room.tick(6 * MINUTE - 1);
+    expect(await isOpen(game.code)).toBe(true);
+    game.room.tick(1);
+    await expectClosed(game.code);
+  });
+
+  test("l'invité présent ne prolonge pas les 6 minutes, et il est prévenu", async () => {
+    const game = await startWaiting();
+    await game.host.drop();
+    game.room.tick(5 * MINUTE);
+    const guest = await comeBack(game, 'PLAYER_2');
+    const closed = closeCode(guest);
+    game.room.tick(MINUTE - 1);
+    expect(await isOpen(game.code)).toBe(true);
+    game.room.tick(1);
+
+    expect(await closed).toBe(ROOM_CLOSED_CODE);
+    await expectClosed(game.code, game.keys.PLAYER_2);
+  });
+
+  test("les arrivées et les coupures de l'invité ne relancent pas les 6 minutes", async () => {
+    const game = await startWaiting();
+    await game.host.drop();
+    for (let visit = 0; visit < 3; visit++) {
+      const guest = await comeBack(game, 'PLAYER_2');
+      game.room.tick(MINUTE);
+      await guest.drop();
+      game.room.tick(MINUTE / 2);
+    }
+    game.room.tick(1.5 * MINUTE - 1);
+    expect(await isOpen(game.code)).toBe(true);
+    game.room.tick(1);
+    await expectClosed(game.code);
+  });
+
+  test('le créateur revient juste avant 6 minutes : la partie commence et reste ouverte', async () => {
+    const game = await startWaiting();
+    await game.host.drop();
+    const guest = await comeBack(game, 'PLAYER_2');
+    game.room.wait(6 * MINUTE - 1);
+    await comeBack(game, 'PLAYER_1');
+    game.room.tick(1_000);
+    await guest.sync();
+
+    expect(await isOpen(game.code)).toBe(true);
+    expect(guest.state).toMatchObject({ phase: 'PLAYING', secondsLeft: 44 });
+  });
+
+  test('le créateur revient à 6 minutes pile : il est refusé et le salon se ferme', async () => {
+    const game = await startWaiting();
+    await game.host.drop();
+    const guest = await comeBack(game, 'PLAYER_2');
+    const closed = closeCode(guest);
+    game.room.wait(6 * MINUTE);
+
+    // Selon l'instant du battement, le refus arrive avant ou pendant la fermeture.
+    const { error, recorder } = await failToJoin(game.code, { seatKey: game.keys.PLAYER_1 });
+    const { code } = error as { code: number };
+    expect([
+      ErrorCode.MATCHMAKE_INVALID_ROOM_ID,
+      ErrorCode.MATCHMAKE_EXPIRED,
+      ROOM_CLOSED_CODE,
+    ]).toContain(code);
+    expect(recorder.messages).toEqual([]);
+    expect(await closed).toBe(ROOM_CLOSED_CODE);
+    await expectClosed(game.code);
+  });
+
+  test.each(SLOTS)(
+    'les deux sont coupés avant le début, et %s revient en premier',
+    async (first) => {
+      const game = await startWaiting();
+      await game.host.drop();
+      await (await comeBack(game, 'PLAYER_2')).drop();
+      game.room.tick(MINUTE);
+
+      const second = opponentOf(first);
+      const firstBack = await comeBack(game, first);
+      expect(firstBack.state).toStrictEqual({
+        phase: 'WAITING',
+        secondsLeft: 0,
+        players: bySlot(first, player({}), player({ isConnected: false })),
+        rounds: [],
+      });
+      const secondBack = await comeBack(game, second);
+      await firstBack.sync();
+
+      expect(firstBack.privateViews).toStrictEqual([privateView(first)]);
+      expect(secondBack.privateViews).toStrictEqual([privateView(second)]);
+      expect(firstBack.state).toStrictEqual({
+        phase: 'PLAYING',
+        secondsLeft: 45,
+        players: { PLAYER_1: player({ mustPlay: true }), PLAYER_2: player({ mustPlay: true }) },
+        rounds: [],
+      });
+    },
+  );
+
+  const guestExits: [string, (guest: TestClient) => Promise<unknown>][] = [
+    ['coupé', (guest) => guest.drop()],
+    ['parti', (guest) => guest.room.leave()],
+  ];
+
+  test.each(guestExits)("l'invité %s avant le début peut reprendre sa place", async (_, exit) => {
+    const game = await startWaiting();
+    await game.host.drop();
+    await exit(await comeBack(game, 'PLAYER_2'));
+
+    expect(await isOpen(game.code)).toBe(true);
+    expect(game.room.state.players.PLAYER_2.isConnected).toBe(false);
+    game.room.tick(MINUTE);
+    const guest = await comeBack(game, 'PLAYER_2');
+    expect(guest.privateViews).toStrictEqual([privateView('PLAYER_2')]);
+    expect(guest.state.players.PLAYER_2).toStrictEqual(player({}));
+  });
+
+  test.each(guestExits)(
+    "un autre joueur prend la place de l'invité %s, qui est alors refusé",
+    async (_, exit) => {
+      const game = await startWaiting();
+      await game.host.drop();
+      await exit(await comeBack(game, 'PLAYER_2'));
+      const newGuest = await joinGame(game.code);
+      expect(newGuest.privateViews).toStrictEqual([privateView('PLAYER_2')]);
+      expect(newGuest.state.phase).toBe('WAITING');
+
+      const { error } = await failToJoin(game.code, { seatKey: game.keys.PLAYER_2 });
+      expect(error).toMatchObject({ code: ErrorCode.AUTH_FAILED });
+      await comeBack(game, 'PLAYER_1');
+      await newGuest.sync();
+      expect(newGuest.state.phase).toBe('PLAYING');
+    },
+  );
+
+  test("un tiers est refusé pendant que l'invité attend, sans prolonger le délai", async () => {
+    const game = await startWaiting();
+    await game.host.drop();
+    const guest = await comeBack(game, 'PLAYER_2');
+    game.room.tick(5 * MINUTE);
+    await guest.sync();
+    guest.takeNews();
+
+    const { error, recorder } = await failToJoin(game.code, { seatKey: newSeatKey() });
+    expect(error).toMatchObject({ code: ErrorCode.AUTH_FAILED });
+    expect(recorder.frames.map(([frameCode]) => frameCode)).toEqual([Protocol.ERROR]);
+    await guest.sync();
+    expect(guest.takeNews()).toEqual({ shared: [], views: [] });
+
+    game.room.tick(MINUTE - 1);
+    expect(await isOpen(game.code)).toBe(true);
+    game.room.tick(1);
+    await expectClosed(game.code);
+  });
+
+  test("le créateur revient sans l'invité, puis part : le salon se ferme aussitôt", async () => {
+    const game = await startWaiting();
+    await game.host.drop();
+    await (await comeBack(game, 'PLAYER_2')).drop();
+    const host = await comeBack(game, 'PLAYER_1');
+    await host.room.leave();
+    await expectClosed(game.code, game.keys.PLAYER_2);
+  });
+
+  test("le créateur revient devant l'invité, puis part : il perd", async () => {
+    const game = await startWaiting();
+    await game.host.drop();
+    const guest = await comeBack(game, 'PLAYER_2');
+    const host = await comeBack(game, 'PLAYER_1');
+    await host.room.leave();
+    await guest.sync();
+    expect(guest.state).toMatchObject({
+      phase: 'FINISHED',
+      result: { winner: 'PLAYER_2', reason: 'FORFEIT' },
+    });
+  });
+
+  test("l'invité en attente se reconnecte avant la fin de son ancienne connexion", async () => {
+    const game = await startWaiting();
+    await game.host.drop();
+    const old = await comeBack(game, 'PLAYER_2');
+    const closed = closeCode(old);
+    const guest = await comeBack(game, 'PLAYER_2');
+    expect(await closed).toBe(SEAT_REPLACED_CODE);
+    await disconnected(game.code, old.room.sessionId);
+
+    await guest.sync();
+    expect(guest.state.players.PLAYER_2.isConnected).toBe(true);
+    const { error } = await failToJoin(game.code, { seatKey: newSeatKey() });
+    expect(error).toMatchObject({ code: ErrorCode.AUTH_FAILED });
+  });
+
+  test('un créateur revenu sans confirmer lance la partie, puis garde sa place', async () => {
+    const game = await startWaiting();
+    await game.host.drop();
+    const guest = await comeBack(game, 'PLAYER_2');
+    const silent = await openSilently(game.code, game.keys.PLAYER_1);
+    await guest.sync();
+    expect(guest.state.phase).toBe('PLAYING');
+
+    await silent.drop();
+    game.room.tick(10_000);
+    const host = await comeBack(game, 'PLAYER_1');
+    expect(host.privateViews).toStrictEqual([privateView('PLAYER_1')]);
+    expect(host.state).toStrictEqual({
+      phase: 'PLAYING',
+      secondsLeft: 45,
+      players: {
+        PLAYER_1: player({ mustPlay: true, absenceSecondsLeft: 65 }),
+        PLAYER_2: player({ mustPlay: true }),
+      },
+      rounds: [],
+    });
+  });
+});
+
+describe('fermeture du salon', () => {
+  test('un salon jamais rejoint se ferme tout seul', async () => {
+    const recorder = new RecordingClient();
+    const response = await recorder.http.post(`/matchmake/create/${SHORT_ROOM}`, {
+      body: { seatKey: newSeatKey() },
+    });
+    const { roomId } = response.data as { roomId: string };
+    expect(matchMaker.getLocalRoomById(roomId)).toBeDefined();
+    await eventually(() => expect(matchMaker.getLocalRoomById(roomId)).toBeUndefined());
+  });
+
+  test('après la fin, un tiers est refusé, même si une place est vide', async () => {
+    const { code, host } = await startGame();
+    await host.room.leave();
+    const { error, recorder } = await failToJoin(code, { seatKey: newSeatKey() });
+    expect(error).toMatchObject({ code: ErrorCode.AUTH_FAILED });
+    expect(recorder.frames.map(([frameCode]) => frameCode)).toEqual([Protocol.ERROR]);
+  });
+
+  test('un retour après la fin relance les 75 secondes', async () => {
+    const game = await startGame();
+    await game.host.room.leave();
+    await game.guest.drop();
+    game.room.tick(74_999);
+    await (await comeBack(game, 'PLAYER_2')).drop();
+    game.room.tick(74_999);
+    expect(await isOpen(game.code)).toBe(true);
+    game.room.tick(1);
+    await expectClosed(game.code, game.keys.PLAYER_2);
+  });
+
+  test.each([
+    ['30 secondes pile', 30_000],
+    ['un seul saut de 100 secondes', 100_000],
+  ])('après une annulation en %s, le salon est gardé 75 secondes', async (_, absenceMs) => {
+    const { code, room, host, guest } = await startGame();
+    await host.drop();
+    await guest.drop();
+    room.tick(absenceMs);
+    expect(room.state.result?.reason).toBe('BOTH_ABSENT');
+    room.tick(74_999);
+    expect(await isOpen(code)).toBe(true);
+    room.tick(1);
+    await expectClosed(code);
+  });
+
+  test('même avec une partie en erreur, un salon vide se ferme après 6 minutes', async () => {
+    const { code, room, host, guest } = await startGame();
+    room.isBroken = true;
+    expect(() => room.tick(45_000)).toThrow('panne simulée');
+    // Du temps passe, pour que chaque coupure rencontre aussi l'erreur.
+    room.wait(1);
+    await host.drop();
+    room.wait(1);
+    await guest.drop();
+    expect(logs.join()).toContain('onLeave : panne simulée');
+
+    expect(() => room.tick(6 * MINUTE - 1)).toThrow('panne simulée');
+    expect(await isOpen(code)).toBe(true);
+    expect(() => room.tick(1)).toThrow('panne simulée');
+    await expectClosed(code);
   });
 });

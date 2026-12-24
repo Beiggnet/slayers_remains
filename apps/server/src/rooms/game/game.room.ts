@@ -11,13 +11,24 @@ import {
   ServerError,
 } from '@colyseus/core';
 import { Logger } from '@nestjs/common';
-import { PLAY_CARD, type PlayerSlot, PRIVATE_VIEW } from '@slayers-remains/shared';
+import {
+  PLAY_CARD,
+  type PlayerSlot,
+  PRIVATE_VIEW,
+  ROOM_CLOSED_CODE,
+  SEAT_REPLACED_CODE,
+} from '@slayers-remains/shared';
 import { copyGameView, GameState } from './game.state.js';
 import { createInviteCode } from './invite-code.js';
 import { Match } from './match.js';
 import { parsePlayCardMessage } from './play-card-message.js';
 
 const SEAT_KEY = /^[0-9a-f]{32}$/i;
+
+/** Durée pendant laquelle un salon est gardé sans joueur, avant la fin de la partie. */
+const UNATTENDED_MS = 6 * 60_000;
+/** Même durée après la fin, pour qu'un joueur coupé puisse voir le résultat. */
+const FINISHED_UNATTENDED_MS = 75_000;
 
 interface Player {
   client: Client;
@@ -30,6 +41,9 @@ interface Player {
  * le code d'invitation.
  *
  * Chaque événement passe par `update()` : le temps écoulé, puis l'action, puis `publish()`.
+ *
+ * Un joueur coupé revient avec la clé de sa place, comme un nouveau client. La reconnexion de Colyseus
+ * n'est pas utilisée : une coupure pendant le retour y ferait perdre la place.
  */
 export class GameRoom extends Room<{ state: GameState }> {
   override state = new GameState();
@@ -39,23 +53,29 @@ export class GameRoom extends Room<{ state: GameState }> {
 
   private readonly logger = new Logger(GameRoom.name);
   private readonly match = new Match((max) => this.randomInt(max));
-  /** Places déjà prises. Les clés sont secrètes : ne jamais les envoyer ni les journaliser. */
+  /** Places prises, par clé. Les clés sont secrètes : ne jamais les envoyer ni les journaliser. */
   private readonly seats = new Map<string, PlayerSlot>();
   /** Joueurs connectés. */
   private readonly players = new Map<PlayerSlot, Player>();
   private updatedAt = 0;
+  /** Temps passé sans joueur pour garder le salon ouvert. */
+  private unattendedMs = 0;
+  private isClosed = false;
 
   // Les options viennent du client : elles sont ignorées ici, et relues dans onJoin.
   override async onCreate(): Promise<void> {
     this.roomId = await createInviteCode((code) => matchMaker.driver.has(code));
     await this.setPrivate();
     this.updatedAt = this.now();
+    // Place encore libre : l'écran d'attente se fie à cette information.
+    this.match.setConnected('PLAYER_2', false);
 
     this.onMessage(PLAY_CARD, (client, message: unknown) => this.playCard(client, message));
     // Sans ce repli, Colyseus déconnecte l'auteur d'un message de type inconnu.
     this.onMessage('*', () => undefined);
     // Pas de clock.setInterval : broadcastPatch() peut relancer cette horloge et boucler.
-    this.setTimestep(() => this.update(), 1000);
+    // 250 ms : un joueur qui entre reçoit sa main au battement suivant.
+    this.setTimestep(() => this.update(), 250);
   }
 
   override onJoin(client: Client, options: unknown): void {
@@ -64,17 +84,16 @@ export class GameRoom extends Room<{ state: GameState }> {
 
   override onLeave(client: Client, code?: number): void {
     const slot = this.slotOf(client);
-    // Une connexion refusée par onJoin passe aussi par ici.
-    if (slot === undefined) {
+    // Connexion refusée ou remplacée, ou fermeture du salon : Colyseus rappelle ici chaque client.
+    if (this.isClosed || slot === undefined) {
       return;
     }
-    this.update(() => {
+    try {
+      this.update(() => this.leaveSeat(slot, code === CloseCode.CONSENTED));
+    } finally {
+      // Même si Match est en erreur : sinon le salon croirait ce joueur présent et resterait ouvert.
       this.players.delete(slot);
-      if (code === CloseCode.CONSENTED) {
-        this.match.leave(slot);
-      }
-      this.match.setConnected(slot, false);
-    });
+    }
   }
 
   /** Sans cette méthode, une erreur dans le battement arrêterait tout le serveur. */
@@ -101,7 +120,7 @@ export class GameRoom extends Room<{ state: GameState }> {
     const now = this.now();
     const elapsedMs = now - this.updatedAt;
     this.updatedAt = now;
-    this.match.advance(elapsedMs);
+    this.passTime(elapsedMs);
     try {
       action?.();
     } finally {
@@ -109,18 +128,88 @@ export class GameRoom extends Room<{ state: GameState }> {
     }
   }
 
+  /** Fait avancer la partie, et ferme le salon resté trop longtemps sans joueur. */
+  private passTime(elapsedMs: number): void {
+    const { phase } = this.match.publicView();
+    // Avant le début, seul le créateur garde le salon ouvert.
+    const isAttended = phase === 'WAITING' ? this.players.has('PLAYER_1') : this.players.size > 0;
+    this.unattendedMs = isAttended ? 0 : this.unattendedMs + elapsedMs;
+
+    try {
+      this.match.advance(elapsedMs);
+    } finally {
+      // Dans le finally : le salon doit pouvoir se fermer même si Match est en erreur.
+      const isFinished = this.match.publicView().phase === 'FINISHED';
+      if (isFinished && phase !== 'FINISHED') {
+        // L'absence d'avant la fin ne réduit pas le temps laissé pour voir le résultat.
+        this.unattendedMs = 0;
+      }
+      if (this.unattendedMs >= (isFinished ? FINISHED_UNATTENDED_MS : UNATTENDED_MS)) {
+        this.close();
+      }
+    }
+  }
+
+  private close(): void {
+    if (this.isClosed) {
+      return;
+    }
+    // Avant disconnect(), qui appelle aussitôt onLeave() pour chaque client.
+    this.isClosed = true;
+    // Ne pas l'attendre : dans onLeave(), chacun attendrait la fin de l'autre.
+    void this.disconnect(ROOM_CLOSED_CODE);
+  }
+
+  /** Donne une place libre, ou rend la sienne au joueur qui revient avec sa clé. */
   private takeSeat(client: Client, options: unknown): void {
+    if (this.isClosed) {
+      // Une place réservée juste avant la fermeture peut encore arriver ici.
+      throw new ServerError(ErrorCode.MATCHMAKE_EXPIRED, 'Partie fermée.');
+    }
     const seatKey = readSeatKey(options);
-    if (seatKey === null || this.seats.has(seatKey) || this.seats.size >= 2) {
-      // Même réponse dans tous les cas, pour ne pas dire si la clé existe.
+    const knownSlot = seatKey === null ? undefined : this.seats.get(seatKey);
+    if (seatKey === null || (knownSlot === undefined && this.seats.size >= 2)) {
+      // Même réponse dans tous les cas, pour ne pas dire ce qui est faux.
       throw new ServerError(ErrorCode.AUTH_FAILED, 'Entrée refusée.');
     }
 
-    const slot = this.seats.size === 0 ? 'PLAYER_1' : 'PLAYER_2';
+    const slot = knownSlot ?? (this.seats.size === 0 ? 'PLAYER_1' : 'PLAYER_2');
+    const replaced = this.players.get(slot);
     this.seats.set(seatKey, slot);
     this.players.set(slot, { client, sentView: null });
-    if (this.seats.size === 2) {
+    // Dès la première place prise, seul close() ferme le salon : un joueur coupé doit le retrouver.
+    this.autoDispose = false;
+
+    this.match.setConnected(slot, true);
+    if (this.players.size === 2) {
+      // Sans effet si la partie a déjà commencé.
       this.match.start();
+    }
+    replaced?.client.leave(SEAT_REPLACED_CODE);
+  }
+
+  private leaveSeat(slot: PlayerSlot, isConsented: boolean): void {
+    if (this.match.publicView().phase === 'WAITING') {
+      if (slot === 'PLAYER_1' && isConsented) {
+        this.close();
+        return;
+      }
+      if (slot === 'PLAYER_2') {
+        this.freeSeat(slot);
+      }
+    }
+    if (isConsented) {
+      this.match.leave(slot);
+    }
+    this.match.setConnected(slot, false);
+  }
+
+  /** Avant le début, un invité absent ne doit pas bloquer le code d'invitation. */
+  private freeSeat(slot: PlayerSlot): void {
+    for (const [seatKey, takenSlot] of this.seats) {
+      if (takenSlot === slot) {
+        this.seats.delete(seatKey);
+      }
     }
   }
 
@@ -141,12 +230,15 @@ export class GameRoom extends Room<{ state: GameState }> {
     this.broadcastPatch();
 
     for (const [slot, player] of this.players) {
-      // Colyseus garde les messages d'un client qui n'a pas fini d'entrer. N'en garder qu'un évite
-      // de lui envoyer plus tard des cartes recachées entre-temps.
-      const isQueued = player.sentView !== null && player.client.state !== ClientState.JOINED;
+      // Colyseus garde les messages d'un client qui n'a pas confirmé son entrée, et les envoie plus
+      // tard : ils nommeraient des cartes recachées entre-temps. Sa vue attend donc le battement
+      // qui suit sa confirmation.
+      if (player.client.state !== ClientState.JOINED) {
+        continue;
+      }
       const view = this.match.privateView(slot);
       const json = JSON.stringify(view);
-      if (!isQueued && json !== player.sentView) {
+      if (json !== player.sentView) {
         player.client.send(PRIVATE_VIEW, view);
         player.sentView = json;
       }
