@@ -1,5 +1,4 @@
-import type { Card } from '@slayers-remains/shared';
-import { CARD_VALUES } from './card-values.js';
+import { CARD_VALUES, type Card } from '@slayers-remains/shared';
 import { IllegalPlayError } from './errors.js';
 import {
   findRemovalWinner,

@@ -1,0 +1,106 @@
+import type { Card } from './cards.js';
+
+/** Place d'un joueur dans la partie, à ne pas confondre avec l'identifiant de son compte. */
+export type PlayerSlot = 'PLAYER_1' | 'PLAYER_2';
+
+/** Salon Colyseus d'une partie. */
+export const GAME_ROOM = 'game';
+/** Message du client vers le serveur : PlayCardMessage. */
+export const PLAY_CARD = 'play-card';
+/** Message du serveur vers un seul client : PrivateView. */
+export const PRIVATE_VIEW = 'private-view';
+/** Fermeture d'une connexion remplacée par une plus récente du même joueur. */
+export const SEAT_REPLACED_CODE = 4100;
+
+/** Options de create() et joinById(). */
+export interface JoinGameOptions {
+  /** 32 caractères hexadécimaux tirés par le navigateur. Secret : ne jamais le renvoyer. */
+  seatKey: string;
+}
+
+export interface PlayCardMessage {
+  /** `rounds.length` vu par le client : une carte arrivée trop tard est ainsi ignorée. */
+  round: number;
+  card: Card;
+}
+
+/** Ce que les deux joueurs savent d'un joueur. */
+export interface PlayerView {
+  score: number;
+  isConnected: boolean;
+  absenceSecondsLeft: number;
+  /** A posé une carte, sans dire laquelle. */
+  hasPlayed: boolean;
+  mustPlay: boolean;
+  // Champs secrets du moteur : `never` empêche d'y copier un PlayerState entier.
+  hand?: never;
+  hasBoost?: never;
+  seesOpponentCard?: never;
+}
+
+export interface RevealedCard {
+  card: Card;
+  /** Valeur comparée pendant la manche, bonus de BOOST compris. */
+  finalValue: number;
+}
+
+/** Les deux cartes d'une manche, visibles pendant la révélation seulement. */
+export type RevealedRound = Record<PlayerSlot, RevealedCard>;
+
+/** Manche terminée : seule la carte gagnante reste visible. À égalité, les deux sont cachées. */
+export type SettledRound =
+  | { PLAYER_1: Card; PLAYER_2: 'HIDDEN' }
+  | { PLAYER_1: 'HIDDEN'; PLAYER_2: Card }
+  | { PLAYER_1: 'HIDDEN'; PLAYER_2: 'HIDDEN' };
+
+export type GameResult =
+  | {
+      winner: PlayerSlot;
+      reason: 'REMOVAL' | 'SCORE' | 'NO_CARDS_LEFT' | 'DISCONNECTION' | 'FORFEIT';
+    }
+  | { winner: 'DRAW'; reason: 'NO_CARDS_LEFT' }
+  /** Partie annulée : les deux joueurs sont restés absents en même temps. */
+  | { winner: 'NONE'; reason: 'BOTH_ABSENT' };
+
+interface CommonGameView {
+  /** Temps restant pour jouer ou pour la révélation, 0 dans les autres phases. */
+  secondsLeft: number;
+  players: Record<PlayerSlot, PlayerView>;
+  /** Manches terminées, dans l'ordre. La manche en cours de révélation n'y est pas encore. */
+  rounds: SettledRound[];
+}
+
+/** Aucune carte de la manche en cours n'a sa place ici. */
+export interface PendingGameView extends CommonGameView {
+  phase: 'WAITING' | 'PLAYING';
+  revealedRound?: never;
+  result?: never;
+}
+
+export interface RevealingGameView extends CommonGameView {
+  phase: 'REVEALING';
+  revealedRound: RevealedRound;
+  result?: never;
+}
+
+export interface FinishedGameView extends CommonGameView {
+  phase: 'FINISHED';
+  revealedRound?: never;
+  result: GameResult;
+}
+
+/** État envoyé aux deux joueurs : ne jamais y mettre une information cachée. */
+export type GameView = PendingGameView | RevealingGameView | FinishedGameView;
+export type GamePhase = GameView['phase'];
+
+/** Informations réservées à un joueur : ne jamais les envoyer à son adversaire. */
+export interface PrivateView {
+  slot: PlayerSlot;
+  hand: Card[];
+  /** Sa carte posée, jusqu'à la révélation. */
+  playedCard: Card | null;
+  /** Carte adverse verrouillée, montrée grâce à REVEAL, jusqu'à la révélation. */
+  opponentCard: Card | null;
+  /** Vrai seulement pendant qu'il choisit sa carte et que celle-ci recevra le +2. */
+  hasBoost: boolean;
+}

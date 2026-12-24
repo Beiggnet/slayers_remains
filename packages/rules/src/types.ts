@@ -1,7 +1,6 @@
-import type { Card } from '@slayers-remains/shared';
+import type { Card, PlayerSlot } from '@slayers-remains/shared';
 
-/** Place d'un joueur dans la partie, à ne pas confondre avec l'identifiant de son compte. */
-export type PlayerSlot = 'PLAYER_1' | 'PLAYER_2';
+export type { PlayerSlot };
 
 export interface PlayerState {
   /** Cartes que le joueur peut encore jouer. */
