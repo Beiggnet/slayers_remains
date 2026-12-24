@@ -384,6 +384,141 @@ describe('pseudo', () => {
   });
 });
 
+describe('univers', () => {
+  const choice = (name: string) => screen.getByRole<HTMLInputElement>('radio', { name });
+  const shownTheme = () => document.querySelector('[data-theme]')?.getAttribute('data-theme');
+  const images = () =>
+    [...document.querySelectorAll('img')].map((image) => [image.getAttribute('src'), image.alt]);
+  /** Adresse complète : un dessin ne vient jamais d'un autre site. */
+  const portal = (name: string) => [`/src/assets/portals/${name}.svg`, ''];
+
+  test('quatre choix, le médiéval par défaut', () => {
+    showEmpty();
+    expect(screen.getByRole('group', { name: 'Ton univers' }).tagName).toBe('FIELDSET');
+    const choices = screen.getAllByRole<HTMLInputElement>('radio');
+    expect(choices.map((input) => input.labels?.[0]?.textContent)).toEqual([
+      'Médiéval',
+      'Sci-fi',
+      'Western',
+      'Arts martiaux',
+    ]);
+    // Un même nom : les flèches du clavier passent de l'un à l'autre.
+    expect(new Set(choices.map((input) => input.name))).toEqual(new Set(['theme']));
+    expect(choice('Médiéval').checked).toBe(true);
+    expect(shownTheme()).toBe('medieval');
+    expect(images()).toEqual([
+      portal('medieval'),
+      portal('sci-fi'),
+      portal('western'),
+      portal('martial-arts'),
+    ]);
+  });
+
+  test("changer d'univers garde les textes tapés et n'envoie rien", () => {
+    showEmpty();
+    fireEvent.change(nicknameField(), { target: { value: 'Zoé 1' } });
+    fireEvent.change(field(), { target: { value: 'k7m' } });
+    fireEvent.click(choice('Western'));
+    expect(shownTheme()).toBe('western');
+    expect(choice('Western').checked).toBe(true);
+    expect(choice('Médiéval').checked).toBe(false);
+    expect(screen.getByText("La grand-rue d'une ville du Far West.")).toBeTruthy();
+    expect(nicknameField().value).toBe('Zoé 1');
+    expect(field().value).toBe('k7m');
+    expect(connector.attempts).toHaveLength(0);
+
+    cleanup();
+    showEmpty();
+    expect(shownTheme()).toBe('western');
+  });
+
+  test('le focus reste sur le choix, pour continuer aux flèches', () => {
+    show();
+    const western = choice('Western');
+    western.focus();
+    fireEvent.click(western);
+    expect(shownTheme()).toBe('western');
+    expect(document.activeElement).toBe(western);
+  });
+
+  describe('ni mot interdit ni nom de carte', () => {
+    const FORBIDDEN = [
+      ...['faille', 'multivers', 'duel rapide', 'parties ouvertes', 'les cartes'],
+      ...['flèche', 'voyante', 'gobelin', 'prince', 'bouffon', 'forgeron', 'chevalier'],
+      ...['virus', 'extraterrestre', 'hologramme', 'pilote', 'hackeuse', "marchand d'armes"],
+      ...['cyborg', 'scorpion', 'savant fou', 'hors-la-loi', 'shérif', 'tenancier', 'banquier'],
+      ...['maire', 'capoeira', 'kendo', 'karaté', "tir à l'arc", 'lutte', 'boxe', 'sumo'],
+    ];
+    // Mots entiers, au singulier ou au pluriel : « maire » ne doit pas viser « sommaire ».
+    const pattern = new RegExp(`(?<!\\p{L})(${FORBIDDEN.join('|')})s?(?!\\p{L})`, 'giu');
+    /** Le HTML contient aussi les adresses des dessins et les textes lus à voix haute. */
+    const found = () =>
+      `${document.title} ${document.body.innerHTML}`.replaceAll('’', "'").match(pattern);
+
+    test('la recherche reconnaît un mot entier', () => {
+      document.body.innerHTML = '<p>Le sommaire</p>';
+      expect(found()).toBeNull();
+      document.body.innerHTML = '<p>Des Chevaliers</p><img src="/faille-1.svg">';
+      expect(found()).toEqual(['Chevaliers', 'faille']);
+      document.body.innerHTML = '';
+    });
+
+    test.each(['Médiéval', 'Sci-fi', 'Western', 'Arts martiaux'])('accueil, %s', (name) => {
+      storage.saveBrowser(SAVED); // Affiche aussi « Reprendre la partie ».
+      session = createGameSession(connector, storage);
+      show();
+      fireEvent.click(choice(name));
+      expect(choice(name).checked).toBe(true);
+      expect(found()).toBeNull();
+    });
+
+    test.each<PlayerSlot>(['PLAYER_1', 'PLAYER_2'])('attente, %s', async (slot) => {
+      await enter(WAITING, slot);
+      expect(document.querySelector('.waiting')).toBeTruthy();
+      expect(found()).toBeNull();
+    });
+  });
+
+  test("l'univers n'est pas envoyé avec la connexion", () => {
+    show();
+    fireEvent.click(choice('Sci-fi'));
+    click('Créer une partie');
+    expect(connector.attempts).toHaveLength(1);
+    expect(JSON.stringify(connector.last)).not.toContain('sci-fi');
+    expect(shownTheme()).toBe('sci-fi');
+  });
+
+  test.each<[PlayerSlot]>([['PLAYER_1'], ['PLAYER_2']])(
+    "l'attente montre son portail et un portail vide : %s",
+    async (slot) => {
+      localStorage.setItem('slayers-remains:theme', 'martial-arts');
+      await enter(WAITING, slot);
+      expect(images()).toEqual([portal('martial-arts'), portal('empty')]);
+      expect([...document.querySelectorAll('figcaption')].map((c) => c.textContent)).toEqual([
+        'ToiArts martiaux',
+        'Ton adversaireEn attente',
+      ]);
+    },
+  );
+
+  test('choisir vite, puis créer aussitôt : aucun clic perdu', () => {
+    show();
+    const mouseClick = (element: Element) => fireEvent.click(element, { detail: 1 });
+    mouseClick(screen.getByText('Sci-fi'));
+    mouseClick(screen.getByText('Western'));
+    expect(shownTheme()).toBe('western');
+    mouseClick(button('Créer une partie'));
+    expect(connector.attempts).toHaveLength(1);
+  });
+
+  test("le second clic d'un double clic ne change pas l'univers", async () => {
+    await enter(FINISHED);
+    fireEvent.click(button("Retour à l'accueil"), { detail: 1 });
+    fireEvent.click(screen.getByText('Western'), { detail: 2 });
+    expect(shownTheme()).toBe('medieval');
+  });
+});
+
 describe('double clic', () => {
   /**
    * Clic à la souris ou au doigt. `detail` reste à 1 : certains navigateurs ne comptent pas les

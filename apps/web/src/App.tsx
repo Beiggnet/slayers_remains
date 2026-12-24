@@ -8,6 +8,8 @@ import { ScreenTitle } from './game/ScreenTitle';
 import { StartedScreen } from './game/StartedScreen';
 import { WaitingScreen } from './game/WaitingScreen';
 import { StatusPanel } from './StatusPanel';
+import { readTheme, saveTheme } from './theme/theme-storage';
+import type { Theme } from './theme/themes';
 
 /** Durée d'un double clic, réglage habituel de Windows. */
 const DOUBLE_CLICK_MS = 500;
@@ -15,6 +17,7 @@ const DOUBLE_CLICK_MS = 500;
 /** Affiche l'écran qui correspond à l'état de la session. */
 export function App({ session }: { session: GameSession }) {
   const state = useSyncExternalStore(session.subscribe, session.getState);
+  const [theme, setTheme] = useState(readTheme);
   const [nicknameText, setNicknameText] = useState(readNickname);
   const [codeText, setCodeText] = useState('');
   const lastClickAt = useRef(-Infinity);
@@ -31,39 +34,59 @@ export function App({ session }: { session: GameSession }) {
       event.preventDefault(); // Empêche aussi l'envoi du formulaire.
       event.stopPropagation();
     }
+    // Choisir un univers ne change pas d'écran. Et un clic sur son nom en provoque aussitôt un second,
+    // sur le bouton radio : il ne faut pas l'ignorer.
+    if (event.target instanceof Element && event.target.closest('fieldset')) return;
     lastClickAt.current = now;
   }
 
+  function changeTheme(newTheme: Theme) {
+    setTheme(newTheme);
+    saveTheme(newTheme);
+  }
+
   return (
-    <main onClickCapture={ignoreDoubleClick}>
-      <ScreenTitle title={titleOf(state)} />
-      {state.status === 'HOME' ? (
-        <>
-          <HomeScreen
-            state={state}
-            session={session}
-            nicknameText={nicknameText}
-            onNicknameTextChange={setNicknameText}
-            codeText={codeText}
-            onCodeTextChange={setCodeText}
-          />
-          {import.meta.env.DEV && <StatusPanel />}
-        </>
-      ) : (
-        <>
-          {state.status === 'CONNECTING' ? (
-            <ConnectingScreen isRetrying={state.isRetrying} />
-          ) : (
-            <RoomScreen state={state} />
-          )}
-          <LeaveButton state={state} onLeave={session.leave} />
-        </>
-      )}
-    </main>
+    <div className="app" data-theme={theme.id}>
+      <main
+        className={state.status === 'HOME' ? 'home' : undefined}
+        onClickCapture={ignoreDoubleClick}
+      >
+        <ScreenTitle title={titleOf(state)} />
+        {state.status === 'HOME' ? (
+          <>
+            <HomeScreen
+              state={state}
+              session={session}
+              theme={theme}
+              onThemeChange={changeTheme}
+              nicknameText={nicknameText}
+              onNicknameTextChange={setNicknameText}
+              codeText={codeText}
+              onCodeTextChange={setCodeText}
+            />
+            {import.meta.env.DEV && <StatusPanel />}
+          </>
+        ) : (
+          <>
+            {state.status === 'CONNECTING' ? (
+              <ConnectingScreen isRetrying={state.isRetrying} />
+            ) : (
+              <RoomScreen state={state} theme={theme} />
+            )}
+            <LeaveButton state={state} onLeave={session.leave} />
+          </>
+        )}
+      </main>
+    </div>
   );
 }
 
-function RoomScreen({ state }: { state: Extract<SessionState, { status: 'IN_ROOM' }> }) {
+interface RoomScreenProps {
+  state: Extract<SessionState, { status: 'IN_ROOM' }>;
+  theme: Theme;
+}
+
+function RoomScreen({ state, theme }: RoomScreenProps) {
   const { code, game, mine, isOnline, isSaved } = state;
   return (
     <>
@@ -75,7 +98,7 @@ function RoomScreen({ state }: { state: Extract<SessionState, { status: 'IN_ROOM
         </p>
       )}
       {game.phase === 'WAITING' ? (
-        <WaitingScreen code={code} game={game} slot={mine.slot} />
+        <WaitingScreen code={code} game={game} slot={mine.slot} theme={theme} />
       ) : (
         <StartedScreen game={game} slot={mine.slot} />
       )}

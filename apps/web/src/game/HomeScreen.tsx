@@ -6,6 +6,8 @@ import {
   type NicknameError,
 } from '@slayers-remains/shared';
 import { type SubmitEvent, useRef, useState } from 'react';
+import type { Theme } from '../theme/themes';
+import { ThemePicker } from '../theme/ThemePicker';
 import type { GameSession, SessionState } from './game-session';
 import { checkInviteCode, type InviteCodeError } from './invite-code';
 import { INVITE_CODE_ERRORS, NICKNAME_ERRORS, noticeText } from './messages';
@@ -15,6 +17,8 @@ import { TextField } from './TextField';
 interface Props {
   state: Extract<SessionState, { status: 'HOME' }>;
   session: GameSession;
+  theme: Theme;
+  onThemeChange: (theme: Theme) => void;
   /** Les deux textes sont gardés par App : ils doivent rester après une connexion refusée. */
   nicknameText: string;
   onNicknameTextChange: (text: string) => void;
@@ -30,6 +34,8 @@ interface InputErrors {
 export function HomeScreen({
   state,
   session,
+  theme,
+  onThemeChange,
   nicknameText,
   onNicknameTextChange,
   codeText,
@@ -81,7 +87,7 @@ export function HomeScreen({
       {message && !isAboutCode && <p role="alert">{message}</p>}
 
       {canResume && (
-        <section>
+        <section className="panel">
           <p>Tu as peut-être une partie en cours.</p>
           <button type="button" className="primary" onClick={session.resume}>
             Reprendre la partie
@@ -93,45 +99,46 @@ export function HomeScreen({
         </section>
       )}
 
-      {/* Hors du formulaire : la touche Entrée n'y fait rien, car deux actions sont possibles. */}
-      <section>
-        <TextField
-          ref={nicknameInput}
-          id="nickname"
-          label="Pseudo"
-          help={`De ${NICKNAME_MIN_LENGTH} à ${NICKNAME_MAX_LENGTH} caractères : lettres, chiffres et _. Ton adversaire le verra.`}
-          error={inputErrors?.nickname ? NICKNAME_ERRORS[inputErrors.nickname] : null}
-          value={nicknameText}
-          onTextChange={onNicknameTextChange}
-          autoCapitalize="none"
-          autoComplete="nickname"
-          autoCorrect="off"
-          enterKeyHint="done"
-          aria-required
-        />
-      </section>
+      <ThemePicker theme={theme} onThemeChange={onThemeChange} />
 
-      <section>
-        <button type="button" className="primary" onClick={create}>
-          Créer une partie
-        </button>
-      </section>
+      <div className="panel entry">
+        {/* Hors du formulaire : la touche Entrée n'y fait rien, car deux actions sont possibles. */}
+        <section>
+          <TextField
+            ref={nicknameInput}
+            id="nickname"
+            label="Pseudo"
+            help={`De ${NICKNAME_MIN_LENGTH} à ${NICKNAME_MAX_LENGTH} caractères : lettres, chiffres et _. Ton adversaire le verra.`}
+            error={inputErrors?.nickname ? NICKNAME_ERRORS[inputErrors.nickname] : null}
+            value={nicknameText}
+            onTextChange={onNicknameTextChange}
+            autoCapitalize="none"
+            autoComplete="nickname"
+            autoCorrect="off"
+            enterKeyHint="done"
+            aria-required
+          />
+          <button type="button" className="primary" onClick={create}>
+            Créer une partie
+          </button>
+        </section>
 
-      <form noValidate onSubmit={join}>
-        <TextField
-          ref={codeInput}
-          id="invite-code"
-          label="Code d'invitation"
-          help={`${INVITE_CODE_LENGTH} caractères, donnés par ton adversaire.`}
-          error={codeErrorText()}
-          value={codeText}
-          onTextChange={onCodeTextChange}
-          autoCapitalize="characters"
-          autoComplete="off"
-          enterKeyHint="go"
-        />
-        <button type="submit">Rejoindre</button>
-      </form>
+        <form noValidate onSubmit={join}>
+          <TextField
+            ref={codeInput}
+            id="invite-code"
+            label="Code d'invitation"
+            help={`${INVITE_CODE_LENGTH} caractères, donnés par ton adversaire.`}
+            error={codeErrorText()}
+            value={codeText}
+            onTextChange={onCodeTextChange}
+            autoCapitalize="characters"
+            autoComplete="off"
+            enterKeyHint="go"
+          />
+          <button type="submit">Rejoindre</button>
+        </form>
+      </div>
     </>
   );
 }

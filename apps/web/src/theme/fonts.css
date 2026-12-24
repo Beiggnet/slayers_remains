@@ -1,0 +1,17 @@
+/*
+ * Polices livrées avec le site : aucun appel à un autre serveur. Le navigateur ne télécharge que
+ * les alphabets et les polices dont la page a besoin.
+ */
+
+/* Textes et pseudos : lettres latines étendues et vietnamiennes comprises. */
+@import '@fontsource/alegreya-sans/500.css';
+@import '@fontsource/alegreya-sans/700.css';
+
+/* Nom du jeu. */
+@import '@fontsource/metamorphous/400.css';
+
+/* Titres de chaque univers. */
+@import '@fontsource/grenze-gotisch/700.css';
+@import '@fontsource/oxanium/700.css';
+@import '@fontsource/rye/400.css';
+@import '@fontsource/anton/400.css';

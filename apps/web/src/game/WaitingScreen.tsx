@@ -1,26 +1,50 @@
 import type { GameView, PlayerSlot } from '@slayers-remains/shared';
-import { useRef, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
+import emptyPortal from '../assets/portals/empty.svg';
+import type { Theme } from '../theme/themes';
 
 interface Props {
   code: string;
   game: GameView;
   slot: PlayerSlot;
+  theme: Theme;
 }
 
 /** Le créateur attend un adversaire. L'invité, lui, n'attend que si le créateur s'est absenté. */
-export function WaitingScreen({ code, game, slot }: Props) {
+export function WaitingScreen({ code, game, slot, theme }: Props) {
   return (
-    <>
-      {slot === 'PLAYER_1' ? (
-        <InviteCode code={code} />
-      ) : (
-        <p>
-          Ton adversaire, {game.players.PLAYER_1.nickname}, a créé cette partie. Elle commencera dès
-          son retour. S'il ne revient pas, elle se fermera toute seule.
-        </p>
-      )}
-      <p>Tu joues sous le pseudo {game.players[slot].nickname}.</p>
-    </>
+    <div className="waiting">
+      <div className="panel">
+        {slot === 'PLAYER_1' ? (
+          <InviteCode code={code} />
+        ) : (
+          <p>
+            Ton adversaire, {game.players.PLAYER_1.nickname}, a créé cette partie. Elle commencera
+            dès son retour. S'il ne revient pas, elle se fermera toute seule.
+          </p>
+        )}
+        <p>Tu joues sous le pseudo {game.players[slot].nickname}.</p>
+      </div>
+      <Portal image={theme.portal} name="Toi">
+        {theme.name}
+      </Portal>
+      <Portal image={emptyPortal} name="Ton adversaire">
+        En attente
+      </Portal>
+    </div>
+  );
+}
+
+function Portal({ image, name, children }: { image: string; name: string; children: ReactNode }) {
+  return (
+    <figure className="portal">
+      <img src={image} alt="" />
+      <figcaption>
+        <strong>{name}</strong>
+        <br />
+        {children}
+      </figcaption>
+    </figure>
   );
 }
 

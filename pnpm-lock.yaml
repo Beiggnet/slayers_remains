@@ -276,6 +276,24 @@ importers:
       '@colyseus/sdk':
         specifier: ^0.18.10
         version: 0.18.10(@colyseus/core@0.18.30)(typescript@6.0.3)(zod@4.6.7)
+      '@fontsource/alegreya-sans':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/anton':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/grenze-gotisch':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/metamorphous':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/oxanium':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/rye':
+        specifier: ^5.3.1
+        version: 5.3.1
       '@slayers-remains/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -611,6 +629,24 @@ packages:
     peerDependenciesMeta:
       '@noble/hashes':
         optional: true
+
+  '@fontsource/alegreya-sans@5.3.1':
+    resolution: {integrity: sha512-EH/iPckWBdlqaMAmm3nnr8JSa/7uFQ+3SzEpSM9ATPz7tHI06Ik4NPkYS/U3c7SpS3GAU3LBR6i4qADLPnChKg==}
+
+  '@fontsource/anton@5.3.1':
+    resolution: {integrity: sha512-pwBxmiujC534yqy9tn2AXtBTavn9tXFADurVOSJmcu6W3QFTNr4A9r+u/BP50dJBDljkByH+neXr7ISteKt0Fg==}
+
+  '@fontsource/grenze-gotisch@5.3.1':
+    resolution: {integrity: sha512-Safdi6uymCVD1GUrPfFAnIh92+m71gqu+Et5GjlVqlTKL41E93b5/p3/UDAsY4zuzU+Ts2o+8vO7uHcNk1T+Pg==}
+
+  '@fontsource/metamorphous@5.3.1':
+    resolution: {integrity: sha512-C7R3sl4CBlUTC7sMwd0Wf2dTaTumJ9YcKRfRU3TNn4Q8ucvOMynvQx7Yj8L4bFoGKhUv6MKnt/YX6mYg+Cl9tw==}
+
+  '@fontsource/oxanium@5.3.1':
+    resolution: {integrity: sha512-7//0RvfzRHXf5CS0nQ0R3Ccov1PYr3EhUyOIYBDmxlpXkFjdpnBJH+oh82TKmu3AUaGT+QUUxvJ/jJAUXvHqqg==}
+
+  '@fontsource/rye@5.3.1':
+    resolution: {integrity: sha512-/Sk7cj1qK4VjW9l3xpWsY/HWQF9eaCR7kBl3fgDgV/hsECxSdEg0N3UBWw3kpwv08jqH1qb5/+qoWej04FFLlw==}
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -3129,6 +3165,18 @@ snapshots:
   '@exodus/bytes@1.16.0(@noble/hashes@2.5.1)':
     optionalDependencies:
       '@noble/hashes': 2.5.1
+
+  '@fontsource/alegreya-sans@5.3.1': {}
+
+  '@fontsource/anton@5.3.1': {}
+
+  '@fontsource/grenze-gotisch@5.3.1': {}
+
+  '@fontsource/metamorphous@5.3.1': {}
+
+  '@fontsource/oxanium@5.3.1': {}
+
+  '@fontsource/rye@5.3.1': {}
 
   '@humanfs/core@0.19.2':
     dependencies:

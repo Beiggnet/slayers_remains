@@ -1,11 +1,10 @@
 :root {
-  color-scheme: light dark;
-  font-family: system-ui, sans-serif;
-  line-height: 1.5;
-  --line: light-dark(#767676, #8c8c8c);
-  --accent: light-dark(#1f4fa3, #a9c7ff);
-  --on-accent: light-dark(#fff, #10203d);
-  --error: light-dark(#b3261e, #ff9a92);
+  color-scheme: dark;
+  background: var(--panel);
+  font-family: 'Alegreya Sans', system-ui, sans-serif;
+  font-size: 112.5%;
+  font-weight: 500;
+  line-height: 1.4;
 }
 
 * {
@@ -16,15 +15,49 @@ body {
   margin: 0;
 }
 
+.app {
+  min-height: 100vh;
+  /* La lueur des portails va jusqu'aux bords, barre de défilement comprise. */
+  overflow-x: clip;
+  background: linear-gradient(var(--page), var(--panel));
+  color: var(--text);
+}
+
 main {
-  max-width: 28rem;
+  max-width: 64rem;
   margin: 0 auto;
-  padding: 2rem 1rem;
-  overflow-wrap: break-word;
+  padding: 1.25rem 1rem 2rem;
+  overflow-wrap: anywhere;
+}
+
+main > :is(p, section, button) {
+  display: block;
+  max-width: 26rem;
+  margin-inline: auto;
+}
+
+main > p {
+  text-align: center;
+}
+
+h1,
+h2,
+legend {
+  font-family: var(--title-font);
+  font-weight: var(--title-weight);
+  line-height: 1.2;
 }
 
 h1 {
-  line-height: 1.2;
+  margin: 0 0 1rem;
+  font-size: calc(1.75rem * var(--title-scale));
+  text-align: center;
+}
+
+.home h1 {
+  font-family: 'Metamorphous', Georgia, serif;
+  font-size: clamp(1.6rem, 1rem + 3vw, 2.5rem);
+  font-weight: 400;
 }
 
 /* Le titre reçoit le focus pour le lecteur d'écran, mais ne s'active pas. */
@@ -32,38 +65,92 @@ h1:focus {
   outline: none;
 }
 
-section,
-form {
-  margin: 1.5rem 0;
+h2 {
+  font-size: calc(1.25rem * var(--title-scale));
+}
+
+.panel {
+  padding: 1.25rem;
+  border: 2px solid var(--line);
+  background: var(--panel);
+}
+
+main > .panel,
+main > .panel + section {
+  margin-bottom: 1.5rem;
+}
+
+.panel > :first-child {
+  margin-top: 0;
+}
+
+.panel > :last-child {
+  margin-bottom: 0;
 }
 
 button,
-input {
+input[type='text'] {
   width: 100%;
-  min-height: 2.75rem;
+  min-height: 3rem;
   padding: 0.5rem 1rem;
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
+  border: 2px solid var(--accent);
+  border-radius: 0;
+  background: var(--panel);
+  color: var(--text);
   font: inherit;
 }
 
 button {
+  font-weight: 700;
   cursor: pointer;
 }
 
+/* La forme est sur ::before : posé sur le bouton, clip-path couperait le contour de focus. */
 button.primary {
-  border-color: var(--accent);
-  background: var(--accent);
+  position: relative;
+  isolation: isolate;
+  border-color: transparent;
+  background: none;
   color: var(--on-accent);
 }
 
-:is(button, input):focus-visible {
-  outline: 3px solid var(--accent);
+button.primary::before {
+  position: absolute;
+  z-index: -1;
+  inset: -2px;
+  background: var(--accent);
+  clip-path: polygon(
+    0.6rem 0,
+    100% 0,
+    100% calc(100% - 0.6rem),
+    calc(100% - 0.6rem) 100%,
+    0 100%,
+    0 0.6rem
+  );
+  content: '';
+}
+
+/* Contrastes forcés de Windows : la forme disparaît, la bordure du bouton la remplace. */
+@media (forced-colors: active) {
+  button.primary::before {
+    display: none;
+  }
+}
+
+/* Contour clair entre deux bandes sombres : il se voit sur tous les fonds. */
+:is(button, input[type='text']):focus-visible,
+.portals label:has(:focus-visible) .portal-name {
+  outline: 3px solid var(--text);
   outline-offset: 2px;
+  box-shadow: 0 0 0 8px var(--panel);
 }
 
 label {
-  font-weight: 600;
+  font-weight: 700;
+}
+
+input[type='text'] {
+  margin-top: 0.25rem;
 }
 
 #invite-code {
@@ -76,6 +163,7 @@ input[aria-invalid='true'] {
 
 [role='alert'] {
   color: var(--error);
+  font-weight: 700;
 }
 
 /* Reste dans la page même vide, pour être annoncé dès qu'il se remplit. */
@@ -83,14 +171,134 @@ input[aria-invalid='true'] {
   margin: 0;
 }
 
+.theme-picker {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  text-align: center;
+}
+
+.theme-picker legend {
+  margin: 0 auto;
+  padding: 0;
+  font-size: calc(1.25rem * var(--title-scale));
+}
+
+.theme-picker p {
+  margin: 0.5rem 0 1rem;
+}
+
+.portals {
+  display: grid;
+  /* Quatre portails de front, même à 320 px, ou deux par ligne si le texte est très agrandi. */
+  grid-template-columns: repeat(auto-fit, minmax(min(3.6rem, 40%), 1fr));
+  gap: 0.25rem;
+  margin: 0 calc(50% - 50vw);
+  padding: 0 max(1rem, 50vw - 27rem);
+}
+
+.portals,
+.portal img {
+  background: radial-gradient(closest-side, var(--sky), var(--haze) 55%, transparent);
+}
+
+.portals label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: pointer;
+}
+
+/* Le dessin grandit dans une place fixe : rien ne bouge autour de lui. */
+.portals img {
+  width: 100%;
+  aspect-ratio: 5 / 7;
+  padding: 10%;
+}
+
+.portals label:has(:checked) img {
+  padding: 0;
+}
+
+.portal-name {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  align-items: center;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.25rem 0;
+  border: 2px solid var(--line);
+  background: var(--panel);
+  font-size: 0.8rem;
+  line-height: 1.15;
+}
+
+.portals input {
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: 0 0 0.2rem;
+  accent-color: var(--accent);
+}
+
+.portals label:has(:checked) .portal-name {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.portals input:checked {
+  accent-color: var(--on-accent);
+}
+
+.entry {
+  display: grid;
+  gap: 1.5rem;
+}
+
+/* Les deux boutons restent alignés, même si un texte prend une ligne de plus. */
+.entry > * {
+  display: flex;
+  flex-direction: column;
+}
+
+.entry button {
+  margin-top: auto;
+}
+
+.waiting {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+  text-align: center;
+}
+
+.waiting .panel {
+  grid-column: 1 / -1;
+}
+
+.portal {
+  margin: 0;
+}
+
+.portal img {
+  display: block;
+  width: 100%;
+  max-width: 8rem;
+  aspect-ratio: 5 / 7;
+  margin: 0 auto;
+}
+
 .invite-code {
   position: relative;
   margin: 1rem 0;
-  font-family: ui-monospace, monospace;
+  color: var(--accent);
+  font-family: 'Oxanium', ui-monospace, monospace;
   font-size: 2rem;
   font-weight: 700;
-  letter-spacing: 0.15em;
-  text-align: center;
+  letter-spacing: 0.12em;
 }
 
 .visually-hidden {
@@ -104,25 +312,26 @@ input[aria-invalid='true'] {
 
 dialog {
   width: min(24rem, calc(100% - 2rem));
-  padding: 1rem;
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
+  padding: 1.25rem;
+  border: 2px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
 }
 
 dialog::backdrop {
-  background: rgb(0 0 0 / 60%);
+  background: var(--shade);
 }
 
 .actions {
   display: grid;
-  gap: 0.75rem;
+  gap: 1rem;
 }
 
 dl > div {
   display: flex;
   justify-content: space-between;
   padding: 0.5rem 0;
-  border-bottom: 1px solid light-dark(#ddd, #444);
+  border-bottom: 1px solid var(--line);
 }
 
 dd {
@@ -130,9 +339,51 @@ dd {
 }
 
 dd[data-status='ok'] {
-  color: light-dark(#17692f, #6fd58c);
+  color: var(--ok);
 }
 
 dd[data-status='error'] {
   color: var(--error);
+}
+
+@media (width >= 44rem) {
+  .portals {
+    gap: 1rem;
+  }
+
+  .portal-name {
+    flex-direction: row;
+    justify-content: center;
+    gap: 0.5rem;
+    font-size: 1.1rem;
+  }
+
+  .portals input {
+    margin: 0;
+  }
+
+  .entry {
+    grid-template-columns: 1fr 1fr;
+    gap: 2.5rem;
+    max-width: 54rem;
+    margin: 0 auto;
+  }
+
+  .waiting {
+    grid-template-columns: 1fr 22rem 1fr;
+    align-items: center;
+  }
+
+  .waiting .panel {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .portal {
+    grid-row: 1;
+  }
+
+  .portal img {
+    max-width: 18rem;
+  }
 }
