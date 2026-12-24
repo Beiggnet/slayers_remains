@@ -111,6 +111,15 @@ test('chaque règle associe un texte et un fond vérifiés', () => {
     ['.portal-name', '', 'var(--panel)'],
     ['.portals label:has(:checked) .portal-name', 'var(--on-accent)', 'var(--accent)'],
     ['.invite-code', 'var(--accent)', ''],
+    ['.card', '', 'var(--panel)'],
+    // Aucun texte visible sur un dos.
+    ['.card-back', '', 'radial-gradient(closest-side, var(--line), var(--panel))'],
+    // Dans une carte ou un bouton, toujours sur --panel.
+    ['.card-value', 'var(--accent)', ''],
+    ['.urgent', 'var(--error)', ''],
+    ['.boost', 'var(--accent)', ''],
+    ['.hand-cards [aria-pressed="true"]', 'var(--on-accent)', 'var(--accent)'],
+    ['.hand-cards [aria-pressed="true"] .card-value', 'var(--on-accent)', ''],
     ['dialog', 'var(--text)', 'var(--panel)'],
     ['dialog::backdrop', '', 'var(--shade)'],
     ['dd[data-status="ok"]', 'var(--ok)', ''],
@@ -129,12 +138,53 @@ test('index.css ne contient aucune couleur en dehors des variables', () => {
   expect([...new Set(words)].sort()).toEqual([
     'closest-side',
     'dark',
+    'dashed',
     'linear-gradient',
     'none',
     'radial-gradient',
     'solid',
     'transparent',
   ]);
+});
+
+// Une bordure doit garder une couleur de SHAPE_PAIRS.
+test('chaque règle associe une bordure à une couleur vérifiée', () => {
+  // Les autres formes longues échapperaient à cette lecture.
+  expect(indexCss).not.toMatch(/border-(?!bottom:|box|color:|radius:)/);
+  expect(declared('border', 'border-bottom', 'border-color')).toEqual([
+    ['.panel', '2px solid var(--line)', '', ''],
+    ['button, input[type="text"]', '2px solid var(--accent)', '', ''],
+    // La forme pleine de ::before remplace la bordure.
+    ['button.primary', '', '', 'transparent'],
+    ['input[aria-invalid="true"]', '', '', 'var(--error)'],
+    // Aucune bordure : jsdom écrit ainsi « border: 0 ».
+    ['.theme-picker', '0px', '0px', 'currentcolor'],
+    ['.portal-name', '2px solid var(--line)', '', ''],
+    ['.portals label:has(:checked) .portal-name', '', '', 'var(--accent)'],
+    ['.card', '2px solid var(--accent)', '', ''],
+    ['.card-empty', '1px dashed var(--line)', '', ''],
+    ['.card-back', '2px solid var(--line)', '', ''],
+    ['.boost strong', '2px solid var(--accent)', '', ''],
+    ['button[aria-disabled="true"]', '2px dashed var(--line)', '', ''],
+    ['dialog', '2px solid var(--line)', '', ''],
+    ['dl > div', '', '1px solid var(--line)', ''],
+  ]);
+});
+
+test('aucune transparence : elle fausserait les contrastes mesurés', () => {
+  expect(indexCss + themesCss).not.toMatch(/opacity|filter|blend|mask/);
+});
+
+test('aucun style écrit dans les composants : il échapperait à ces contrôles', () => {
+  const components = readdirSync('src', { recursive: true, encoding: 'utf8' }).filter(
+    (path) => path.endsWith('.tsx') && !path.includes('.test.'),
+  );
+  expect(components).toContain('App.tsx');
+  for (const path of components) {
+    expect(readFileSync(`src/${path}`, 'utf8'), path).not.toMatch(
+      /\bstyle\s*[=:]|\.style\b|<style/,
+    );
+  }
 });
 
 test("les boutons, les champs et le choix de l'univers ont un contour de focus", () => {

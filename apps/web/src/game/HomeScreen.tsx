@@ -6,7 +6,7 @@ import {
   type NicknameError,
 } from '@slayers-remains/shared';
 import { type SubmitEvent, useRef, useState } from 'react';
-import type { Theme } from '../theme/themes';
+import { type Theme, themeNumber } from '../theme/themes';
 import { ThemePicker } from '../theme/ThemePicker';
 import type { GameSession, SessionState } from './game-session';
 import { checkInviteCode, type InviteCodeError } from './invite-code';
@@ -66,7 +66,7 @@ export function HomeScreen({
     showErrors({ nickname: 'error' in nickname ? nickname.error : null, code: null });
     if ('error' in nickname) return;
     saveNickname(nickname.nickname);
-    session.create(nickname.nickname);
+    session.create(nickname.nickname, themeNumber(theme));
   }
 
   function join(event: SubmitEvent) {
@@ -79,7 +79,7 @@ export function HomeScreen({
     });
     if ('error' in nickname || 'error' in code) return;
     saveNickname(nickname.nickname);
-    session.join(code.code, nickname.nickname);
+    session.join(code.code, nickname.nickname, themeNumber(theme));
   }
 
   return (

@@ -11,6 +11,7 @@ describe('playRound', () => {
         PLAYER_2: { card: 'BOOST', finalValue: 6, isPowerCancelled: false },
       },
       winner: 'PLAYER_1',
+      reason: 'HIGHEST_VALUE',
       points: 1,
     });
     expect(game.players.PLAYER_1.score).toBe(1);

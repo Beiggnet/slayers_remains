@@ -5,7 +5,7 @@ interface Props {
   onThemeChange: (theme: Theme) => void;
 }
 
-/** Choix de l'univers. Il ne change que l'apparence, dans ce navigateur. */
+/** Choix de l'univers. Il ne change que l'apparence, et l'adversaire le verra pendant la partie. */
 export function ThemePicker({ theme, onThemeChange }: Props) {
   return (
     <fieldset className="theme-picker">

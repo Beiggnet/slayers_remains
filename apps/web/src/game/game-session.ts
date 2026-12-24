@@ -1,4 +1,4 @@
-import type { GameView, PrivateView } from '@slayers-remains/shared';
+import type { Card, GameView, PrivateView } from '@slayers-remains/shared';
 import {
   type CloseReason,
   ConnectError,
@@ -41,10 +41,12 @@ export interface GameSession {
   getState: () => SessionState;
   /** Reprend la partie de cet onglet après un rafraîchissement. Appelé une fois par main.tsx. */
   resumeTab: () => void;
-  /** `nickname` et `code` doivent déjà être vérifiés. */
-  create: (nickname: string) => void;
-  join: (code: string, nickname: string) => void;
+  /** `nickname` et `code` doivent déjà être vérifiés. `theme` est le numéro de l'univers. */
+  create: (nickname: string, theme: number) => void;
+  join: (code: string, nickname: string, theme: number) => void;
   resume: () => void;
+  /** Demande à poser cette carte pour la manche affichée. Sans effet hors ligne. */
+  play: (card: Card) => void;
   leave: () => void;
 }
 
@@ -61,6 +63,7 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
   let intent: Intent = 'CREATE';
   let seatKey = '';
   let nickname = '';
+  let theme = 0;
   /** Inconnu pendant une création, jusqu'à la réponse du serveur. */
   let code: string | null = null;
   let isSaved = false;
@@ -101,9 +104,10 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
     intent = nextIntent;
     seatKey = seat.seatKey;
     nickname = seat.nickname;
+    theme = seat.theme;
     code = seat.code;
     // Avant la connexion : un rafraîchissement pendant l'attente ne doit pas perdre la place.
-    isSaved = code === null || storage.saveTab({ code, seatKey, nickname });
+    isSaved = code === null || storage.saveTab({ code, seatKey, nickname, theme });
     setState({ status: 'CONNECTING', intent, isRetrying: false });
     connect();
   }
@@ -139,7 +143,7 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
     };
 
     request = new AbortController();
-    const options = { seatKey, nickname };
+    const options = { seatKey, nickname, theme };
     const connecting =
       code === null
         ? connector.create(options, events, request.signal)
@@ -154,7 +158,7 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
         }
         link = openedLink;
         code = openedLink.code;
-        saveOpened({ code, seatKey, nickname });
+        saveOpened({ code, seatKey, nickname, theme });
         show();
       },
       (error: unknown) => {
@@ -215,10 +219,7 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
   }
 
   /** Une nouvelle clé par partie, même si ce code est déjà enregistré par un autre onglet. */
-  function startWithNewKey(
-    nextIntent: Intent,
-    seat: { code: string | null; nickname: string },
-  ): void {
+  function startWithNewKey(nextIntent: Intent, seat: Omit<NewSeat, 'seatKey'>): void {
     if (state.status !== 'HOME') return;
     let newKey: string;
     try {
@@ -240,8 +241,8 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
       const seat = storage.readTab();
       if (state.status === 'HOME' && seat !== null) start('RESUME', seat);
     },
-    create: (nickname) => startWithNewKey('CREATE', { code: null, nickname }),
-    join: (code, nickname) => startWithNewKey('JOIN', { code, nickname }),
+    create: (nickname, theme) => startWithNewKey('CREATE', { code: null, nickname, theme }),
+    join: (code, nickname, theme) => startWithNewKey('JOIN', { code, nickname, theme }),
     resume() {
       if (state.status !== 'HOME') return;
       const seat = storage.readBrowser();
@@ -251,6 +252,10 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
         return;
       }
       start('RESUME', seat);
+    },
+    play(card) {
+      if (state.status !== 'IN_ROOM' || !state.isOnline) return;
+      link?.play({ round: state.game.rounds.length, card });
     },
     leave() {
       if (state.status === 'HOME') return;

@@ -74,8 +74,12 @@ test("la vue partagée d'un joueur refuse les champs secrets du moteur", () => {
 
 test("une partie annulée n'a ni gagnant ni match nul", () => {
   expectTypeOf<{ winner: 'NONE'; reason: 'BOTH_ABSENT' }>().toExtend<GameResult>();
+  expectTypeOf<{ winner: 'NONE'; reason: 'EARLY_LEAVE' }>().toExtend<GameResult>();
 
   expectTypeOf<{ winner: 'PLAYER_1'; reason: 'BOTH_ABSENT' }>().not.toExtend<GameResult>();
   expectTypeOf<{ winner: 'PLAYER_2'; reason: 'BOTH_ABSENT' }>().not.toExtend<GameResult>();
   expectTypeOf<{ winner: 'DRAW'; reason: 'BOTH_ABSENT' }>().not.toExtend<GameResult>();
+  expectTypeOf<{ winner: 'PLAYER_1'; reason: 'EARLY_LEAVE' }>().not.toExtend<GameResult>();
+  expectTypeOf<{ winner: 'PLAYER_2'; reason: 'EARLY_LEAVE' }>().not.toExtend<GameResult>();
+  expectTypeOf<{ winner: 'DRAW'; reason: 'EARLY_LEAVE' }>().not.toExtend<GameResult>();
 });

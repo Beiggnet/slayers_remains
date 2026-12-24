@@ -12,9 +12,10 @@ import {
   FakeConnector,
   FINISHED,
   PLAYING,
-  privateView,
   REVEALING,
   WAITING,
+  watchConsole,
+  withPlayers,
 } from './game/test-helpers';
 
 // Il interroge le serveur, absent pendant les tests.
@@ -22,7 +23,8 @@ vi.mock('./StatusPanel', () => ({ StatusPanel: () => null }));
 
 const CODE = 'K7M2QX';
 const NICKNAME = 'Léo';
-const SAVED = { code: CODE, seatKey: 'a'.repeat(32), nickname: 'Zoé_1' };
+const THEME = 1;
+const SAVED = { code: CODE, seatKey: 'a'.repeat(32), nickname: 'Zoé_1', theme: 2 };
 const storage = createSeatStorage();
 let connector: FakeConnector;
 let session: GameSession;
@@ -76,7 +78,9 @@ function submitCode(text: string): void {
 /** Affiche le salon tel que le voit ce joueur. */
 async function enter(game: GameView = WAITING, slot: PlayerSlot = 'PLAYER_1'): Promise<void> {
   show();
-  act(() => (slot === 'PLAYER_1' ? session.create(NICKNAME) : session.join(CODE, NICKNAME)));
+  act(() =>
+    slot === 'PLAYER_1' ? session.create(NICKNAME, THEME) : session.join(CODE, NICKNAME, THEME),
+  );
   await act(() => connector.last.enter(game, slot));
 }
 
@@ -479,20 +483,46 @@ describe('univers', () => {
     });
   });
 
-  test("l'univers n'est pas envoyé avec la connexion", () => {
-    show();
-    fireEvent.click(choice('Sci-fi'));
-    click('Créer une partie');
-    expect(connector.attempts).toHaveLength(1);
-    expect(JSON.stringify(connector.last)).not.toContain('sci-fi');
-    expect(shownTheme()).toBe('sci-fi');
+  test.each([
+    ['Médiéval', 'medieval', 0],
+    ['Sci-fi', 'sci-fi', 1],
+    ['Western', 'western', 2],
+    ['Arts martiaux', 'martial-arts', 3],
+  ])("de l'univers %s, seul le numéro est envoyé", (name, id, number) => {
+    for (const action of ['Créer une partie', 'Rejoindre']) {
+      show();
+      fireEvent.click(choice(name));
+      fireEvent.change(field(), { target: { value: CODE } });
+      click(action);
+      expect(connector.last.theme).toBe(number);
+      expect(JSON.stringify(connector.last)).not.toMatch(new RegExp(`${id}|${name}`, 'i'));
+      expect(shownTheme()).toBe(id);
+      click('Annuler');
+      cleanup();
+    }
+    expect(connector.attempts).toHaveLength(2);
   });
+
+  test.each<PlayerSlot>(['PLAYER_1', 'PLAYER_2'])(
+    "dans une partie, l'univers est celui du serveur, pas le dernier choix : %s",
+    async (slot) => {
+      localStorage.setItem('slayers-remains:theme', 'martial-arts');
+      const themes = [{ theme: 1 }, { theme: 2 }] as const;
+      await enter(withPlayers(PLAYING, ...themes), slot);
+      const mine = slot === 'PLAYER_1' ? 'sci-fi' : 'western';
+      expect(shownTheme()).toBe(mine);
+      receive(withPlayers(FINISHED, ...themes));
+      expect(shownTheme()).toBe(mine);
+      click("Retour à l'accueil");
+      expect(shownTheme()).toBe('martial-arts');
+    },
+  );
 
   test.each<[PlayerSlot]>([['PLAYER_1'], ['PLAYER_2']])(
     "l'attente montre son portail et un portail vide : %s",
     async (slot) => {
-      localStorage.setItem('slayers-remains:theme', 'martial-arts');
-      await enter(WAITING, slot);
+      localStorage.setItem('slayers-remains:theme', 'western');
+      await enter(withPlayers(WAITING, { theme: 3 }, { theme: 3 }), slot);
       expect(images()).toEqual([portal('martial-arts'), portal('empty')]);
       expect([...document.querySelectorAll('figcaption')].map((c) => c.textContent)).toEqual([
         'ToiArts martiaux',
@@ -580,6 +610,39 @@ describe('double clic', () => {
     expect(connector.last.leave).toHaveBeenCalledOnce();
     expect(heading().textContent).toBe('Slayers Remains');
     expect(connector.attempts).toHaveLength(1);
+  });
+
+  test('une rafale de clics reste ignorée : chaque clic ignoré relance le délai', () => {
+    show();
+    pressTwice('Créer une partie', 'Annuler', 300);
+    vi.advanceTimersByTime(300);
+    press('Annuler');
+    expect(heading().textContent).toBe('Création de la partie…');
+    vi.advanceTimersByTime(500);
+    press('Annuler');
+    expect(heading().textContent).toBe('Slayers Remains');
+  });
+
+  test('cliquer dans un champ, puis aussitôt sur « Rejoindre », marche', () => {
+    show();
+    fireEvent.change(field(), { target: { value: CODE } });
+    fireEvent.click(field(), { detail: 1 });
+    vi.advanceTimersByTime(80);
+    press('Rejoindre');
+    expect(connector.attempts).toHaveLength(1);
+  });
+
+  test('choisir puis poser aussitôt marche, et un double clic ne pose qu’une fois', async () => {
+    await enter(PLAYING);
+    press('4 Prince');
+    press('4 Prince');
+    pressTwice('7 Chevalier', 'Poser cette carte', 80);
+    expect(connector.last.play).toHaveBeenCalledExactlyOnceWith({ round: 0, card: 'BEATER' });
+    // Le bouton disparaît : le second clic tombe sur celui qui prend sa place.
+    expect(screen.queryByRole('button', { name: 'Poser cette carte' })).toBeNull();
+    press('Quitter la partie');
+    expect(dialog()).toBeNull();
+    expect(connector.last.play).toHaveBeenCalledOnce();
   });
 
   test('deux clics séparés marchent tous les deux', () => {
@@ -751,7 +814,7 @@ describe('confirmation du départ', () => {
     receive(PLAYING);
     expect(dialog()).toBeNull();
     expect(connector.last.leave).not.toHaveBeenCalled();
-    expect(heading().textContent).toBe('La partie a commencé');
+    expect(heading().textContent).toBe('Partie en cours');
     expect(document.activeElement).toBe(heading());
   });
 
@@ -766,59 +829,67 @@ describe('confirmation du départ', () => {
 });
 
 describe('partie commencée', () => {
-  test('annonce un écran provisoire et le temps restant', async () => {
-    await enter(PLAYING);
-    expect(
-      screen.getByText(
-        "Le plateau n'est pas encore construit : tu ne peux pas choisir tes cartes. À la fin de chaque minuteur, le serveur en joue une au hasard pour toi.",
-      ),
-    ).toBeTruthy();
-    const timer = screen.getByText('Temps restant : 32 s');
-    expect(timer.closest('[role], [aria-live]')).toBeNull();
-  });
-
-  test.each<[PlayerSlot, string]>([
-    ['PLAYER_1', 'Toi : Léo. Ton adversaire : Maëlle.'],
-    ['PLAYER_2', 'Toi : Maëlle. Ton adversaire : Léo.'],
-  ])('affiche les pseudos du bon côté pour %s', async (slot, text) => {
+  test.each<[PlayerSlot, string[]]>([
+    ['PLAYER_1', ['Ton adversaire : Maëlle', 'Toi : Léo']],
+    ['PLAYER_2', ['Ton adversaire : Léo', 'Toi : Maëlle']],
+  ])("affiche l'adversaire en haut et soi en bas pour %s", async (slot, names) => {
+    const shownNames = () =>
+      [...document.querySelectorAll('.player > :first-child')].map((name) => name.textContent);
     await enter(PLAYING, slot);
-    expect(screen.getByText(text)).toBeTruthy();
+    expect(heading().textContent).toBe('Partie en cours');
+    expect(shownNames()).toEqual(names);
     receive(FINISHED);
-    expect(screen.getByText(text)).toBeTruthy();
+    expect(shownNames()).toEqual(names);
   });
 
   test.each<PlayerSlot>(['PLAYER_1', 'PLAYER_2'])(
     'deux pseudos identiques restent distingués pour %s',
     async (slot) => {
-      const { PLAYER_1 } = PLAYING.players;
-      await enter({ ...PLAYING, players: { PLAYER_1, PLAYER_2: PLAYER_1 } }, slot);
-      expect(screen.getByText('Toi : Léo. Ton adversaire : Léo.')).toBeTruthy();
+      await enter(withPlayers(PLAYING, {}, { nickname: 'Léo' }), slot);
+      expect(screen.getByRole('region', { name: 'Toi' }).textContent).toContain('Toi : Léo');
+      expect(screen.getByRole('region', { name: 'Ton adversaire' }).textContent).toContain(
+        'Ton adversaire : Léo',
+      );
     },
   );
 
-  test.each([PLAYING, REVEALING, FINISHED])(
-    "n'affiche aucune carte, phase $phase",
-    async (game) => {
-      await enter(game);
-      act(() =>
-        connector.last.events.onPrivateView({
-          ...privateView(),
-          playedCard: 'DOUBLE',
-          opponentCard: 'CANCEL',
-          hasBoost: true,
-        }),
-      );
-      const html = document.documentElement.outerHTML;
-      for (const card of privateView().hand) expect(html).not.toContain(card);
-      expect(html).not.toMatch(/Flèche|Voyante|Gobelins|Prince|Bouffon|Forgeron|Chevalier/i);
-    },
-  );
+  test('hors ligne, la pose est bloquée ; au retour, elle marche', async () => {
+    await enter(PLAYING);
+    const first = connector.last;
+    click('7 Chevalier');
+    close('LOST');
+    expect(button('Poser cette carte').getAttribute('aria-disabled')).toBe('true');
+    click('Poser cette carte');
+    expect(first.play).not.toHaveBeenCalled();
+
+    await act(() => connector.last.enter(PLAYING));
+    expect(button('Poser cette carte').getAttribute('aria-disabled')).toBe('false');
+    click('Poser cette carte');
+    expect(first.play).not.toHaveBeenCalled();
+    expect(connector.last.play).toHaveBeenCalledExactlyOnceWith({ round: 0, card: 'BEATER' });
+  });
+
+  test("n'écrit aucune carte dans le stockage, l'adresse, le titre ni la console", async () => {
+    const consoleText = watchConsole();
+    await enter(PLAYING);
+    click('7 Chevalier');
+    click('Poser cette carte');
+    receive(REVEALING);
+    const places = [
+      JSON.stringify([{ ...localStorage }, { ...sessionStorage }, window.history.state]),
+      window.location.href,
+      document.title,
+      consoleText(),
+    ].join(' ');
+    expect(places).not.toMatch(/BEATER|REVEAL|BOOST|Chevalier|Voyante|Forgeron/);
+  });
 
   test('la fin ramène à l’accueil sans confirmation', async () => {
     await enter(PLAYING);
     receive(FINISHED);
     expect(heading().textContent).toBe('La partie est terminée.');
-    expect(screen.queryByText(/Temps restant/)).toBeNull();
+    expect(document.activeElement).toBe(heading());
+    expect(screen.queryByText(/^Manche \d sur 7/)).toBeNull();
     click("Retour à l'accueil");
     expect(heading().textContent).toBe('Slayers Remains');
   });

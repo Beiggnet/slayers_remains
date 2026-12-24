@@ -1,6 +1,6 @@
-import type { Card, PlayerSlot } from '@slayers-remains/shared';
+import type { Card, PlayerSlot, RoundReason } from '@slayers-remains/shared';
 
-export type { PlayerSlot };
+export type { PlayerSlot, RoundReason };
 
 export interface PlayerState {
   /** Cartes que le joueur peut encore jouer. */
@@ -42,6 +42,7 @@ export interface RoundResult {
   readonly played: Readonly<Record<PlayerSlot, PlayedCard>>;
   /** `null` en cas d'égalité. */
   readonly winner: PlayerSlot | null;
+  readonly reason: RoundReason;
   /**
    * Points marqués par le gagnant : 2 avec DOUBLE, sinon 1. Vaut 0 à égalité, ou quand REMOVAL bat
    * BEATER, car la partie est alors gagnée sans compter les points.

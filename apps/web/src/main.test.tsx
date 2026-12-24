@@ -50,7 +50,7 @@ const openPage = () => act(() => import('./main'));
 function saveTab(): void {
   sessionStorage.setItem(
     NAME,
-    JSON.stringify({ code: 'K7M2QX', seatKey: KEY, nickname: NICKNAME }),
+    JSON.stringify({ code: 'K7M2QX', seatKey: KEY, nickname: NICKNAME, theme: 2 }),
   );
 }
 
@@ -68,8 +68,11 @@ function fill(id: string, value: string): void {
   fireEvent.change(input, { target: { value } });
 }
 
-test('une place enregistrée sans pseudo est oubliée', async () => {
-  const text = JSON.stringify({ code: 'K7M2QX', seatKey: KEY });
+test.each([
+  ['sans pseudo', { theme: 2 }],
+  ['sans univers', { nickname: NICKNAME }],
+])('une place enregistrée %s est oubliée', async (_case, rest) => {
+  const text = JSON.stringify({ code: 'K7M2QX', seatKey: KEY, ...rest });
   sessionStorage.setItem(NAME, text);
   localStorage.setItem(NAME, text);
   await openPage();
@@ -82,7 +85,12 @@ test('un rafraîchissement reprend la partie une seule fois', async () => {
   saveTab();
   await openPage();
   expect(connector.attempts).toHaveLength(1);
-  expect(connector.last).toMatchObject({ code: 'K7M2QX', seatKey: KEY, nickname: NICKNAME });
+  expect(connector.last).toMatchObject({
+    code: 'K7M2QX',
+    seatKey: KEY,
+    nickname: NICKNAME,
+    theme: 2,
+  });
   expect(document.querySelector('h1')?.textContent).toBe('Retour dans ta partie…');
 });
 

@@ -3,8 +3,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { createSeatStorage } from './seat-storage';
 
 const NAME = 'slayers-remains:seat';
-const SEAT = { code: 'K7M2QX', seatKey: 'a'.repeat(32), nickname: 'Léo' };
-const OTHER = { code: 'ABCDEF', seatKey: 'b'.repeat(32), nickname: 'Maëlle' };
+const SEAT = { code: 'K7M2QX', seatKey: 'a'.repeat(32), nickname: 'Léo', theme: 0 };
+const OTHER = { code: 'ABCDEF', seatKey: 'b'.repeat(32), nickname: 'Maëlle', theme: 3 };
 const storage = createSeatStorage();
 
 beforeEach(() => {
@@ -57,6 +57,13 @@ test.each([
   JSON.stringify({ ...SEAT, nickname: 'Léo Max' }),
   JSON.stringify({ ...SEAT, nickname: '__' }),
   JSON.stringify({ ...SEAT, nickname: 'W'.repeat(25) }),
+  // Place enregistrée avant l'envoi de l'univers.
+  JSON.stringify({ ...SEAT, theme: undefined }),
+  JSON.stringify({ ...SEAT, theme: null }),
+  JSON.stringify({ ...SEAT, theme: '1' }),
+  JSON.stringify({ ...SEAT, theme: -1 }),
+  JSON.stringify({ ...SEAT, theme: 4 }),
+  JSON.stringify({ ...SEAT, theme: 1.5 }),
 ])('la valeur abîmée %s est ignorée et effacée', (text) => {
   sessionStorage.setItem(NAME, text);
   localStorage.setItem(NAME, text);

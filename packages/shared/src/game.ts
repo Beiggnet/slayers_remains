@@ -3,6 +3,9 @@ import type { Card } from './cards.js';
 /** Place d'un joueur dans la partie, à ne pas confondre avec l'identifiant de son compte. */
 export type PlayerSlot = 'PLAYER_1' | 'PLAYER_2';
 
+/** Ce qui a décidé d'une manche. `LOWEST_VALUE` : la manche était inversée par REVERSE. */
+export type RoundReason = 'REMOVAL' | 'HIGHEST_VALUE' | 'LOWEST_VALUE' | 'TIE';
+
 /** Salon Colyseus d'une partie. */
 export const GAME_ROOM = 'game';
 /** Sans I, L, O, 0 ni 1, qui se confondent à la lecture. */
@@ -20,6 +23,9 @@ export const SEAT_REPLACED_CODE = 4100;
 /** Fermeture du salon par le serveur, par exemple si le créateur n'est pas revenu à temps. */
 export const ROOM_CLOSED_CODE = 4101;
 
+/** Univers possibles, numérotés à partir de 0. Seul le front connaît leurs noms. */
+export const THEME_COUNT = 4;
+
 /** Options de create() et joinById(). */
 export interface JoinGameOptions {
   /**
@@ -32,6 +38,11 @@ export interface JoinGameOptions {
    * la place garde le pseudo de la première entrée.
    */
   nickname: string;
+  /**
+   * Univers choisi, entier de 0 à THEME_COUNT - 1, sinon l'entrée est refusée. Comme le pseudo, exigé
+   * au retour mais ignoré.
+   */
+  theme: number;
 }
 
 export interface PlayCardMessage {
@@ -44,6 +55,8 @@ export interface PlayCardMessage {
 export interface PlayerView {
   /** Vide quand la place est libre. */
   nickname: string;
+  /** Univers du joueur, de 0 à THEME_COUNT - 1. Vaut 0 quand la place est libre. */
+  theme: number;
   score: number;
   /** Faux aussi quand la place est libre, avant le début. */
   isConnected: boolean;
@@ -61,10 +74,19 @@ export interface RevealedCard {
   card: Card;
   /** Valeur comparée pendant la manche, bonus de BOOST compris. */
   finalValue: number;
+  /** Vrai si la carte CANCEL adverse a annulé son pouvoir. */
+  isPowerCancelled: boolean;
 }
 
-/** Les deux cartes d'une manche, visibles pendant la révélation seulement. */
-export type RevealedRound = Record<PlayerSlot, RevealedCard>;
+/** Les deux cartes d'une manche et son résultat, visibles pendant la révélation seulement. */
+export interface RevealedRound {
+  PLAYER_1: RevealedCard;
+  PLAYER_2: RevealedCard;
+  winner: PlayerSlot | 'DRAW';
+  reason: RoundReason;
+  /** Points marqués par le gagnant, 0 pour REMOVAL et TIE. */
+  points: number;
+}
 
 /** Manche terminée : seule la carte gagnante reste visible. À égalité, les deux sont cachées. */
 export type SettledRound =
@@ -78,8 +100,8 @@ export type GameResult =
       reason: 'REMOVAL' | 'SCORE' | 'NO_CARDS_LEFT' | 'DISCONNECTION' | 'FORFEIT';
     }
   | { winner: 'DRAW'; reason: 'NO_CARDS_LEFT' }
-  /** Partie annulée : les deux joueurs sont restés absents en même temps. */
-  | { winner: 'NONE'; reason: 'BOTH_ABSENT' };
+  /** Partie annulée : deux absents en même temps, ou départ moins de 3 secondes après le début. */
+  | { winner: 'NONE'; reason: 'BOTH_ABSENT' | 'EARLY_LEAVE' };
 
 interface CommonGameView {
   /** Temps restant pour jouer ou pour la révélation, 0 dans les autres phases. */
@@ -116,7 +138,10 @@ export type GamePhase = GameView['phase'];
 export interface PrivateView {
   slot: PlayerSlot;
   hand: Card[];
-  /** Sa carte posée, jusqu'à la révélation. */
+  /**
+   * Sa carte posée, seulement si l'adversaire la voit grâce à REVEAL, jusqu'à la révélation. Sinon
+   * `null` : `hasPlayed` suffit pour afficher une carte de dos.
+   */
   playedCard: Card | null;
   /** Carte adverse verrouillée, montrée grâce à REVEAL, jusqu'à la révélation. */
   opponentCard: Card | null;

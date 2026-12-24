@@ -3,6 +3,8 @@ import {
   GAME_ROOM,
   type GameView,
   type JoinGameOptions,
+  PLAY_CARD,
+  type PlayCardMessage,
   PRIVATE_VIEW,
   type PrivateView,
   ROOM_CLOSED_CODE,
@@ -32,6 +34,8 @@ export interface RoomEvents {
 
 export interface RoomLink {
   readonly code: string;
+  /** Demande de pose. Le serveur ne répond pas à un refus. */
+  play(message: PlayCardMessage): void;
   /** Départ volontaire : une partie commencée est perdue. */
   leave(): void;
 }
@@ -92,6 +96,7 @@ async function connect(open: () => Promise<GameRoom>, events: RoomEvents): Promi
 
   return {
     code: room.roomId,
+    play: (message) => room.send(PLAY_CARD, message),
     // Sans attendre : la réponse peut n'arriver qu'à la fermeture de la connexion.
     leave: () => void room.leave(),
   };

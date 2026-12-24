@@ -20,7 +20,7 @@ export const DEFAULT_THEME: Theme = {
   portal: medievalPortal,
 };
 
-/** Dans l'ordre d'affichage. */
+/** Dans l'ordre d'affichage. Le rang sert de numéro auprès du serveur : ne pas changer l'ordre. */
 export const THEMES: readonly Theme[] = [
   DEFAULT_THEME,
   {
@@ -42,3 +42,11 @@ export const THEMES: readonly Theme[] = [
     portal: martialArtsPortal,
   },
 ];
+
+export function themeNumber(theme: Theme): number {
+  return THEMES.indexOf(theme);
+}
+
+export function themeByNumber(number: number): Theme {
+  return THEMES[number] ?? DEFAULT_THEME;
+}

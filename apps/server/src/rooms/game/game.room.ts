@@ -13,11 +13,13 @@ import {
 import { Logger } from '@nestjs/common';
 import {
   checkNickname,
+  type JoinGameOptions,
   PLAY_CARD,
   type PlayerSlot,
   PRIVATE_VIEW,
   ROOM_CLOSED_CODE,
   SEAT_REPLACED_CODE,
+  THEME_COUNT,
 } from '@slayers-remains/shared';
 import { copyGameView, GameState } from './game.state.js';
 import { createInviteCode } from './invite-code.js';
@@ -64,11 +66,11 @@ export class GameRoom extends Room<{ state: GameState }> {
   private isClosed = false;
 
   /**
-   * Colyseus l'appelle avant de créer un salon ou de réserver une place : un pseudo refusé ne laisse
-   * donc ni salon vide ni place bloquée. La clé n'est vérifiée que dans takeSeat().
+   * Colyseus l'appelle avant de créer un salon ou de réserver une place : une entrée mal formée ne
+   * laisse donc ni salon vide ni place bloquée. takeSeat() vérifie ensuite si une place est libre.
    */
   static override onAuth(_token: string, options: unknown): Promise<boolean> {
-    return readNickname(options) === null ? Promise.reject(entryRefused()) : Promise.resolve(true);
+    return readEntry(options) === null ? Promise.reject(entryRefused()) : Promise.resolve(true);
   }
 
   // Les options viennent du client : elles sont ignorées ici, et relues dans onJoin.
@@ -175,14 +177,13 @@ export class GameRoom extends Room<{ state: GameState }> {
       // Une place réservée juste avant la fermeture peut encore arriver ici.
       throw new ServerError(ErrorCode.MATCHMAKE_EXPIRED, 'Partie fermée.');
     }
-    const seatKey = readSeatKey(options);
-    const nickname = readNickname(options);
-    const knownSlot = seatKey === null ? undefined : this.seats.get(seatKey);
-    if (
-      seatKey === null ||
-      nickname === null ||
-      (knownSlot === undefined && this.seats.size >= 2)
-    ) {
+    const entry = readEntry(options);
+    if (entry === null) {
+      throw entryRefused();
+    }
+    const { seatKey, nickname, theme } = entry;
+    const knownSlot = this.seats.get(seatKey);
+    if (knownSlot === undefined && this.seats.size >= 2) {
       throw entryRefused();
     }
 
@@ -194,8 +195,9 @@ export class GameRoom extends Room<{ state: GameState }> {
     this.autoDispose = false;
 
     if (knownSlot === undefined) {
-      // Au retour, le pseudo envoyé est ignoré : il ne change pas pendant une partie.
+      // Au retour, le pseudo et l'univers envoyés sont ignorés : ils ne changent pas pendant une partie.
       this.match.setNickname(slot, nickname);
+      this.match.setTheme(slot, theme);
     }
     this.match.setConnected(slot, true);
     if (this.players.size === 2) {
@@ -229,6 +231,7 @@ export class GameRoom extends Room<{ state: GameState }> {
       }
     }
     this.match.setNickname(slot, '');
+    this.match.setTheme(slot, 0);
   }
 
   /** Ne renvoie rien au client, que la carte soit acceptée ou non. */
@@ -273,22 +276,26 @@ function entryRefused(): ServerError {
   return new ServerError(ErrorCode.AUTH_FAILED, 'Entrée refusée.');
 }
 
-/** Rend le pseudo nettoyé, ou `null` s'il est absent ou refusé. */
-function readNickname(options: unknown): string | null {
-  if (typeof options !== 'object' || options === null || !('nickname' in options)) {
+/** Rend la clé, le pseudo nettoyé et l'univers, ou `null` si l'un d'eux est absent ou refusé. */
+function readEntry(options: unknown): JoinGameOptions | null {
+  if (
+    typeof options !== 'object' ||
+    options === null ||
+    !('seatKey' in options && 'nickname' in options && 'theme' in options)
+  ) {
     return null;
   }
-  if (typeof options.nickname !== 'string') {
+  const { seatKey, nickname, theme } = options;
+  if (typeof seatKey !== 'string' || !SEAT_KEY.test(seatKey) || typeof nickname !== 'string') {
     return null;
   }
-  const check = checkNickname(options.nickname);
-  return 'nickname' in check ? check.nickname : null;
+  const check = checkNickname(nickname);
+  if ('error' in check || !isTheme(theme)) {
+    return null;
+  }
+  return { seatKey, nickname: check.nickname, theme };
 }
 
-function readSeatKey(options: unknown): string | null {
-  if (typeof options !== 'object' || options === null || !('seatKey' in options)) {
-    return null;
-  }
-  const { seatKey } = options;
-  return typeof seatKey === 'string' && SEAT_KEY.test(seatKey) ? seatKey : null;
+function isTheme(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < THEME_COUNT;
 }

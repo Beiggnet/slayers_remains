@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { Client, MatchMakeError } from '@colyseus/sdk';
-import { GAME_ROOM, PRIVATE_VIEW } from '@slayers-remains/shared';
+import { GAME_ROOM, PLAY_CARD, PRIVATE_VIEW } from '@slayers-remains/shared';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { ConnectError, createGameConnector, type RoomEvents } from './game-connector';
 import { PLAYING, privateView, watchConsole } from './test-helpers';
 
 const KEY = 'c0ffee00'.repeat(4);
 const NICKNAME = 'Zorglub_42';
-const OPTIONS = { seatKey: KEY, nickname: NICKNAME };
+const OPTIONS = { seatKey: KEY, nickname: NICKNAME, theme: 2 };
 const signal = new AbortController().signal;
 
 /** Un salon du SDK, réduit à ce que le connecteur utilise. */
@@ -15,6 +15,7 @@ function createFakeRoom() {
   return {
     roomId: 'K7M2QX',
     reconnection: { enabled: true },
+    send: vi.fn(),
     leave: vi.fn(() => new Promise<number>(() => undefined)),
     onStateChange: vi.fn<(listener: (state: { toJSON(): unknown }) => void) => void>(),
     onMessage: vi.fn<(type: string, listener: (message: unknown) => void) => void>(),
@@ -46,7 +47,7 @@ afterEach(() => {
 const useFakeRoom = (method: 'create' | 'joinById') =>
   vi.spyOn(Client.prototype, method).mockResolvedValue(room as never);
 
-test('crée ou rejoint le bon salon, avec la clé et le pseudo en options', async () => {
+test('crée ou rejoint le bon salon, avec ses options', async () => {
   const create = useFakeRoom('create');
   const joinById = useFakeRoom('joinById');
   const connector = createGameConnector();
@@ -75,6 +76,13 @@ test("transmet une copie de l'état et la vue privée", async () => {
   expect(room.onMessage.mock.calls[0]?.[0]).toBe(PRIVATE_VIEW);
   room.onMessage.mock.calls[0]?.[1](privateView());
   expect(events.onPrivateView).toHaveBeenCalledExactlyOnceWith(privateView());
+});
+
+test('envoie la carte posée et sa manche', async () => {
+  useFakeRoom('create');
+  const link = await createGameConnector().create(OPTIONS, events, signal);
+  link.play({ round: 2, card: 'BOOST' });
+  expect(room.send).toHaveBeenCalledExactlyOnceWith(PLAY_CARD, { round: 2, card: 'BOOST' });
 });
 
 test('quitte sans attendre la réponse du serveur', async () => {

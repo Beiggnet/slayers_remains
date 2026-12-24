@@ -4,6 +4,7 @@ import type {
   PlayerSlot,
   PlayerView,
   PrivateView,
+  RevealingGameView,
 } from '@slayers-remains/shared';
 import { inspect } from 'node:util';
 import { vi } from 'vitest';
@@ -18,6 +19,7 @@ import {
 
 const PLAYER: PlayerView = {
   nickname: '',
+  theme: 0,
   score: 0,
   isConnected: true,
   absenceSecondsLeft: 75,
@@ -33,16 +35,36 @@ const COMMON = {
   rounds: [],
 };
 
+/** La même vue, avec d'autres valeurs pour PLAYER_1 et PLAYER_2. */
+export function withPlayers<View extends Pick<GameView, 'players'>>(
+  view: View,
+  player1: Partial<PlayerView>,
+  player2: Partial<PlayerView>,
+): View {
+  const { PLAYER_1, PLAYER_2 } = view.players;
+  return {
+    ...view,
+    players: { PLAYER_1: { ...PLAYER_1, ...player1 }, PLAYER_2: { ...PLAYER_2, ...player2 } },
+  };
+}
+
 export const WAITING: GameView = { ...COMMON, phase: 'WAITING' };
-export const PLAYING: GameView = { ...COMMON, phase: 'PLAYING', secondsLeft: 32 };
-export const REVEALING: GameView = {
-  ...COMMON,
+export const PLAYING: GameView = {
+  ...withPlayers(COMMON, { mustPlay: true }, { mustPlay: true }),
+  phase: 'PLAYING',
+  secondsLeft: 32,
+};
+export const REVEALING: RevealingGameView = {
+  ...withPlayers(COMMON, { hasPlayed: true }, { hasPlayed: true }),
   phase: 'REVEALING',
   secondsLeft: 4,
   rounds: [{ PLAYER_1: 'BOOST', PLAYER_2: 'HIDDEN' }],
   revealedRound: {
-    PLAYER_1: { card: 'BEATER', finalValue: 9 },
-    PLAYER_2: { card: 'REVEAL', finalValue: 2 },
+    PLAYER_1: { card: 'BEATER', finalValue: 9, isPowerCancelled: false },
+    PLAYER_2: { card: 'REVEAL', finalValue: 2, isPowerCancelled: false },
+    winner: 'PLAYER_1',
+    reason: 'HIGHEST_VALUE',
+    points: 1,
   },
 };
 export const FINISHED: GameView = {
@@ -64,8 +86,10 @@ export function privateView(slot: PlayerSlot = 'PLAYER_1'): PrivateView {
 /** Une demande de connexion reçue par le faux connecteur, à laquelle le test répond. */
 export class FakeAttempt {
   readonly leave = vi.fn();
+  readonly play = vi.fn<RoomLink['play']>();
   readonly seatKey: string;
   readonly nickname: string;
+  readonly theme: number;
   readonly promise: Promise<RoomLink>;
   private resolve!: (link: RoomLink) => void;
   private reject!: (error: ConnectError) => void;
@@ -80,6 +104,7 @@ export class FakeAttempt {
   ) {
     this.seatKey = options.seatKey;
     this.nickname = options.nickname;
+    this.theme = options.theme;
     this.promise = new Promise((resolve, reject) => {
       this.resolve = resolve;
       this.reject = reject;
@@ -96,7 +121,7 @@ export class FakeAttempt {
   }
 
   async open(code = this.code ?? 'K7M2QX'): Promise<void> {
-    this.resolve({ code, leave: this.leave });
+    this.resolve({ code, play: this.play, leave: this.leave });
     await flush();
   }
 

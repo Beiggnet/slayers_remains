@@ -7,6 +7,7 @@ import type {
   PlayerSlot,
   PlayerView,
   RevealedCard,
+  RevealedRound,
 } from '@slayers-remains/shared';
 
 // État envoyé aux deux joueurs, de même forme que GameView. Aucun champ ne doit porter une
@@ -15,6 +16,7 @@ import type {
 const PlayerState = schema(
   {
     nickname: t.string().default(''),
+    theme: t.number().default(0),
     score: t.number().default(0),
     isConnected: t.boolean().default(false),
     absenceSecondsLeft: t.number().default(0),
@@ -28,13 +30,19 @@ type PlayerState = SchemaType<typeof PlayerState>;
 const PlayersState = schema({ PLAYER_1: PlayerState, PLAYER_2: PlayerState }, 'PlayersState');
 
 const RevealedCardState = schema(
-  { card: t.string<Card>(), finalValue: t.number() },
+  { card: t.string<Card>(), finalValue: t.number(), isPowerCancelled: t.boolean() },
   'RevealedCardState',
 );
 type RevealedCardState = SchemaType<typeof RevealedCardState>;
 
 const RevealedRoundState = schema(
-  { PLAYER_1: RevealedCardState, PLAYER_2: RevealedCardState },
+  {
+    PLAYER_1: RevealedCardState,
+    PLAYER_2: RevealedCardState,
+    winner: t.string<RevealedRound['winner']>(),
+    reason: t.string<RevealedRound['reason']>(),
+    points: t.number(),
+  },
   'RevealedRoundState',
 );
 
@@ -75,12 +83,15 @@ export function copyGameView(view: GameView, state: GameState): void {
   }
 
   if (view.revealedRound === undefined) {
-    // Retire de l'état les deux noms de cartes, qui n'y restent que pendant la révélation.
+    // Retire de l'état les deux cartes et le résultat, qui n'y restent que pendant la révélation.
     state.revealedRound = undefined;
   } else {
     const { revealedRound } = view;
     const target = (state.revealedRound ??= new RevealedRoundState());
     SLOTS.forEach((slot) => copyRevealedCard(revealedRound[slot], target[slot]));
+    target.winner = revealedRound.winner;
+    target.reason = revealedRound.reason;
+    target.points = revealedRound.points;
   }
 
   if (view.result !== undefined && state.result === undefined) {
@@ -91,6 +102,7 @@ export function copyGameView(view: GameView, state: GameState): void {
 
 function copyPlayer(view: PlayerView, state: PlayerState): void {
   state.nickname = view.nickname;
+  state.theme = view.theme;
   state.score = view.score;
   state.isConnected = view.isConnected;
   state.absenceSecondsLeft = view.absenceSecondsLeft;
@@ -101,4 +113,5 @@ function copyPlayer(view: PlayerView, state: PlayerState): void {
 function copyRevealedCard(view: RevealedCard, state: RevealedCardState): void {
   state.card = view.card;
   state.finalValue = view.finalValue;
+  state.isPowerCancelled = view.isPowerCancelled;
 }

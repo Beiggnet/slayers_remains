@@ -1,15 +1,15 @@
 import { type MouseEvent, useRef, useState, useSyncExternalStore } from 'react';
 import { ConnectingScreen } from './game/ConnectingScreen';
 import type { GameSession, Intent, SessionState } from './game/game-session';
+import { GameScreen } from './game/GameScreen';
 import { HomeScreen } from './game/HomeScreen';
 import { LeaveButton } from './game/LeaveButton';
 import { readNickname } from './game/nickname-storage';
 import { ScreenTitle } from './game/ScreenTitle';
-import { StartedScreen } from './game/StartedScreen';
 import { WaitingScreen } from './game/WaitingScreen';
 import { StatusPanel } from './StatusPanel';
 import { readTheme, saveTheme } from './theme/theme-storage';
-import type { Theme } from './theme/themes';
+import { type Theme, themeByNumber } from './theme/themes';
 
 /** Durée d'un double clic, réglage habituel de Windows. */
 const DOUBLE_CLICK_MS = 500;
@@ -28,16 +28,18 @@ export function App({ session }: { session: GameSession }) {
    */
   function ignoreDoubleClick(event: MouseEvent) {
     // Clic fait au clavier : il vise toujours le bouton qui a le focus.
-    if (event.detail === 0) return;
+    if (event.detail === 0 || !(event.target instanceof Element)) return;
     const now = performance.now();
-    if (now - lastClickAt.current < DOUBLE_CLICK_MS) {
+    // Dans la main, choisir puis poser vite est normal : la pose demande déjà deux gestes.
+    const isIgnored =
+      now - lastClickAt.current < DOUBLE_CLICK_MS && event.target.closest('.hand') === null;
+    if (isIgnored) {
       event.preventDefault(); // Empêche aussi l'envoi du formulaire.
       event.stopPropagation();
     }
-    // Choisir un univers ne change pas d'écran. Et un clic sur son nom en provoque aussitôt un second,
-    // sur le bouton radio : il ne faut pas l'ignorer.
-    if (event.target instanceof Element && event.target.closest('fieldset')) return;
-    lastClickAt.current = now;
+    // Seul un bouton change l'écran. Un clic ignoré relance aussi le délai : sinon, une longue rafale
+    // finirait par passer.
+    if (isIgnored || event.target.closest('button')) lastClickAt.current = now;
   }
 
   function changeTheme(newTheme: Theme) {
@@ -45,8 +47,12 @@ export function App({ session }: { session: GameSession }) {
     saveTheme(newTheme);
   }
 
+  // Dans une partie, l'univers est celui de la place : un autre onglet a pu changer le dernier choix.
+  const shownTheme =
+    state.status === 'IN_ROOM' ? themeByNumber(state.game.players[state.mine.slot].theme) : theme;
+
   return (
-    <div className="app" data-theme={theme.id}>
+    <div className="app" data-theme={shownTheme.id}>
       <main
         className={state.status === 'HOME' ? 'home' : undefined}
         onClickCapture={ignoreDoubleClick}
@@ -71,7 +77,7 @@ export function App({ session }: { session: GameSession }) {
             {state.status === 'CONNECTING' ? (
               <ConnectingScreen isRetrying={state.isRetrying} />
             ) : (
-              <RoomScreen state={state} theme={theme} />
+              <RoomScreen state={state} onPlay={session.play} />
             )}
             <LeaveButton state={state} onLeave={session.leave} />
           </>
@@ -83,10 +89,10 @@ export function App({ session }: { session: GameSession }) {
 
 interface RoomScreenProps {
   state: Extract<SessionState, { status: 'IN_ROOM' }>;
-  theme: Theme;
+  onPlay: GameSession['play'];
 }
 
-function RoomScreen({ state, theme }: RoomScreenProps) {
+function RoomScreen({ state, onPlay }: RoomScreenProps) {
   const { code, game, mine, isOnline, isSaved } = state;
   return (
     <>
@@ -98,9 +104,9 @@ function RoomScreen({ state, theme }: RoomScreenProps) {
         </p>
       )}
       {game.phase === 'WAITING' ? (
-        <WaitingScreen code={code} game={game} slot={mine.slot} theme={theme} />
+        <WaitingScreen code={code} game={game} slot={mine.slot} />
       ) : (
-        <StartedScreen game={game} slot={mine.slot} />
+        <GameScreen game={game} mine={mine} isOnline={isOnline} onPlay={onPlay} />
       )}
     </>
   );
@@ -116,7 +122,7 @@ function titleOf(state: SessionState): string {
   if (state.status === 'HOME') return 'Slayers Remains';
   if (state.status === 'CONNECTING') return CONNECTING_TITLES[state.intent];
   if (state.game.phase === 'FINISHED') return 'La partie est terminée.';
-  if (state.game.phase !== 'WAITING') return 'La partie a commencé';
+  if (state.game.phase !== 'WAITING') return 'Partie en cours';
   return state.mine.slot === 'PLAYER_1'
     ? 'Ta partie est prête'
     : 'En attente du retour du créateur';

@@ -1,17 +1,17 @@
 import type { GameView, PlayerSlot } from '@slayers-remains/shared';
 import { type ReactNode, useRef, useState } from 'react';
 import emptyPortal from '../assets/portals/empty.svg';
-import type { Theme } from '../theme/themes';
+import { themeByNumber } from '../theme/themes';
 
 interface Props {
   code: string;
   game: GameView;
   slot: PlayerSlot;
-  theme: Theme;
 }
 
 /** Le créateur attend un adversaire. L'invité, lui, n'attend que si le créateur s'est absenté. */
-export function WaitingScreen({ code, game, slot, theme }: Props) {
+export function WaitingScreen({ code, game, slot }: Props) {
+  const theme = themeByNumber(game.players[slot].theme);
   return (
     <div className="waiting">
       <div className="panel">

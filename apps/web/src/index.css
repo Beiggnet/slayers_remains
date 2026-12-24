@@ -301,6 +301,200 @@ input[aria-invalid='true'] {
   letter-spacing: 0.12em;
 }
 
+/* Les deux lignes se font face : l'adversaire en haut, le joueur en bas, son nom dessous. */
+.board {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.side {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.side.mine {
+  flex-direction: column-reverse;
+}
+
+.player {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 0;
+}
+
+.score {
+  flex-shrink: 0;
+  font-weight: 700;
+}
+
+.slots,
+.hand-cards {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.slots {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.2rem;
+}
+
+.mine .slots {
+  align-items: flex-start;
+}
+
+.slots li {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* La manche en cours est agrandie. */
+.slots .current {
+  flex-grow: 3;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 5 / 7;
+  border: 2px solid var(--accent);
+  background: var(--panel);
+  line-height: 1.15;
+  text-align: center;
+}
+
+.card-empty {
+  border: 1px dashed var(--line);
+}
+
+/* Aucun texte visible sur un dos. */
+.card-back {
+  border: 2px solid var(--line);
+  background: radial-gradient(closest-side, var(--line), var(--panel));
+}
+
+.card-value {
+  color: var(--accent);
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.card-name,
+.card-note {
+  max-width: 100%;
+  font-size: 0.7rem;
+  hyphens: auto;
+}
+
+.card-note {
+  font-weight: 700;
+}
+
+/* Trop étroit pour un nom : le lecteur d'écran, lui, le lit toujours. */
+.slots .card-name {
+  display: none;
+}
+
+.slots .current .card-name {
+  display: block;
+}
+
+/* Le titre reste discret : la main doit tenir à l'écran d'un téléphone. */
+main:has(.game) h1 {
+  margin-bottom: 0.25rem;
+  font-size: calc(1.35rem * var(--title-scale));
+}
+
+.timer {
+  margin: 0 0 0.35rem;
+  text-align: center;
+  font-weight: 700;
+}
+
+.urgent {
+  color: var(--error);
+}
+
+/* Avec .panel, pour passer avant ses marges. */
+.panel.message {
+  max-width: 34rem;
+  margin: 0.75rem auto;
+  padding: 0.75rem 1rem;
+  text-align: center;
+}
+
+.message :is(h2, p) {
+  margin: 0;
+}
+
+.hand-area {
+  margin-bottom: 1.5rem;
+  text-align: center;
+}
+
+.boost {
+  margin: 0 0 0.5rem;
+  color: var(--accent);
+}
+
+.boost strong {
+  padding: 0 0.35rem;
+  border: 2px solid var(--accent);
+}
+
+.hand-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.25rem;
+}
+
+.hand-cards .card-name {
+  font-weight: 500;
+}
+
+.hand-cards button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  min-height: 3.5rem;
+  padding: 0.25rem 0;
+  line-height: 1.15;
+}
+
+/* Le soulignement distingue la carte choisie sans la couleur. */
+.hand-cards [aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--on-accent);
+  text-decoration: underline;
+}
+
+.hand-cards [aria-pressed='true'] .card-value {
+  color: var(--on-accent);
+}
+
+/* Place gardée : la page ne saute pas quand une carte est choisie. */
+.choice {
+  max-width: 26rem;
+  min-height: 11rem;
+  margin: 0 auto;
+}
+
+.choice p {
+  margin: 0.5rem 0;
+}
+
+button[aria-disabled='true'] {
+  border: 2px dashed var(--line);
+  cursor: not-allowed;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -385,5 +579,78 @@ dd[data-status='error'] {
 
   .portal img {
     max-width: 18rem;
+  }
+
+  .slots {
+    gap: 0.5rem;
+  }
+
+  .board {
+    max-width: 40rem;
+    margin: 0 auto;
+  }
+
+  .slots .current {
+    flex-grow: 1.6;
+  }
+
+  .slots .card-name {
+    display: block;
+  }
+
+  .card-value {
+    font-size: 1.75rem;
+  }
+
+  .card-name,
+  .card-note {
+    font-size: 0.8rem;
+  }
+
+  .hand-cards {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+}
+
+/* Plateau à gauche, message et main à droite : tout se voit sans défiler. */
+@media (width >= 60rem) {
+  .game {
+    display: grid;
+    grid-template-columns: 38rem minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+    column-gap: 2rem;
+    margin-bottom: 1rem;
+  }
+
+  .game .timer {
+    grid-column: 1 / -1;
+  }
+
+  .game .board {
+    grid-row: 2 / span 2;
+    align-content: start;
+    width: 100%;
+  }
+
+  .game .message {
+    grid-row: 2;
+    grid-column: 2;
+    width: 100%;
+  }
+
+  .game .hand-area {
+    grid-row: 3;
+    grid-column: 2;
+  }
+
+  .game .hand-cards {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* À 320 px, le plus long nom, « Extraterrestre », tient juste sur une ligne. */
+@media (width < 22rem) {
+  .hand-cards .card-name {
+    letter-spacing: -0.04em;
   }
 }

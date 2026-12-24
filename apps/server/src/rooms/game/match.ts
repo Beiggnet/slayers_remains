@@ -2,6 +2,7 @@ import {
   type GameOutcome,
   type GameState,
   initGame,
+  type PlayedCard,
   playRound,
   type RoundResult,
 } from '@slayers-remains/rules';
@@ -13,6 +14,7 @@ import type {
   PlayerView,
   PrivateView,
   RevealedCard,
+  RevealedRound,
   SettledRound,
 } from '@slayers-remains/shared';
 
@@ -24,6 +26,8 @@ const REVEAL_MS = 4_000;
 const ABSENCE_MS = 75_000;
 /** Durée pendant laquelle les deux joueurs peuvent être absents en même temps. */
 const BOTH_ABSENT_MS = 30_000;
+/** Avant ce délai après le début, un départ volontaire annule la partie. */
+const EARLY_LEAVE_MS = 3_000;
 
 /** Phase en cours, avec la donnée qui n'est publiée que pendant celle-ci. */
 type Stage =
@@ -47,7 +51,10 @@ export class Match {
   private playedCards: Record<PlayerSlot, Card | null> = { PLAYER_1: null, PLAYER_2: null };
   /** Temps restant pour poser une carte ou pour la révélation. */
   private timerMs = 0;
+  /** Temps écoulé depuis le début, absences comprises. */
+  private elapsedMs = 0;
   private nicknames: Record<PlayerSlot, string> = { PLAYER_1: '', PLAYER_2: '' };
+  private themes: Record<PlayerSlot, number> = { PLAYER_1: 0, PLAYER_2: 0 };
   private isConnected: Record<PlayerSlot, boolean> = { PLAYER_1: true, PLAYER_2: true };
   private absenceMs: Record<PlayerSlot, number> = { PLAYER_1: ABSENCE_MS, PLAYER_2: ABSENCE_MS };
   private bothAbsentMs = BOTH_ABSENT_MS;
@@ -85,6 +92,7 @@ export class Match {
       const absentSlots = SLOTS.filter((slot) => !this.isConnected[slot]);
       const stepMs = Math.min(remainingMs, this.msUntilDeadline(absentSlots));
       remainingMs -= stepMs;
+      this.elapsedMs += stepMs;
 
       if (absentSlots.length > 0) {
         this.spendAbsence(absentSlots, stepMs);
@@ -99,6 +107,11 @@ export class Match {
     this.nicknames[slot] = nickname;
   }
 
+  /** Univers déjà vérifié, ou 0 quand la place se libère. */
+  setTheme(slot: PlayerSlot, theme: number): void {
+    this.themes[slot] = theme;
+  }
+
   setConnected(slot: PlayerSlot, isConnected: boolean): void {
     if (this.stage.phase === 'FINISHED') {
       return;
@@ -110,10 +123,14 @@ export class Match {
     }
   }
 
-  /** Départ volontaire : défaite immédiate. */
+  /** Départ volontaire : défaite immédiate, ou partie annulée si elle vient de commencer. */
   leave(slot: PlayerSlot): void {
     if (this.isRunning()) {
-      this.interrupt({ winner: opponentOf(slot), reason: 'FORFEIT' });
+      this.interrupt(
+        this.elapsedMs < EARLY_LEAVE_MS
+          ? { winner: 'NONE', reason: 'EARLY_LEAVE' }
+          : { winner: opponentOf(slot), reason: 'FORFEIT' },
+      );
     }
   }
 
@@ -130,11 +147,7 @@ export class Match {
 
     switch (this.stage.phase) {
       case 'REVEALING': {
-        const { played } = this.stage.round;
-        const revealedRound = {
-          PLAYER_1: toRevealedCard(played.PLAYER_1),
-          PLAYER_2: toRevealedCard(played.PLAYER_2),
-        };
+        const revealedRound = toRevealedRound(this.stage.round);
         return { ...common, phase: 'REVEALING', revealedRound };
       }
       case 'FINISHED': {
@@ -148,23 +161,27 @@ export class Match {
 
   /** Ce que seul ce joueur a le droit de voir. */
   privateView(slot: PlayerSlot): PrivateView {
-    const { hand, hasBoost, seesOpponentCard } = this.game.players[slot];
-    const playedCard = this.playedCards[slot];
+    const { hand, hasBoost } = this.game.players[slot];
     return {
       slot,
-      // Le moteur ne retire la carte qu'à la révélation. Elle quitte la main dès la pose, pour ne pas
-      // apparaître à la fois ici et dans `playedCard`.
-      hand: hand.filter((card) => card !== playedCard),
-      playedCard: this.stage.phase === 'REVEALING' ? null : playedCard,
-      // Encore `null` tant que l'adversaire n'a pas posé. Rien n'indique que cette carte aura
-      // le +2 : il ne se voit qu'à la révélation.
-      opponentCard:
-        seesOpponentCard && this.stage.phase === 'PLAYING'
-          ? this.playedCards[opponentOf(slot)]
-          : null,
+      // Le moteur ne retire la carte qu'à la révélation. Elle quitte la main dès la pose, même si
+      // `playedCard` ne la nomme pas.
+      hand: hand.filter((card) => card !== this.playedCards[slot]),
+      playedCard: this.cardShownToOpponent(slot),
+      // Rien n'indique que cette carte aura le +2 : il ne se voit qu'à la révélation.
+      opponentCard: this.cardShownToOpponent(opponentOf(slot)),
       // Le moteur prépare le bonus dès la révélation : il n'est montré que pendant le choix.
       hasBoost: this.mustPlay(slot) && hasBoost,
     };
+  }
+
+  /**
+   * Carte posée par ce joueur, si REVEAL la montre à son adversaire. Sinon `null` : elle est de dos
+   * pour les deux. Seule règle de visibilité d'une carte avant la révélation.
+   */
+  private cardShownToOpponent(slot: PlayerSlot): Card | null {
+    const { seesOpponentCard } = this.game.players[opponentOf(slot)];
+    return this.stage.phase === 'PLAYING' && seesOpponentCard ? this.playedCards[slot] : null;
   }
 
   private isRunning(): boolean {
@@ -268,6 +285,7 @@ export class Match {
   private playerView(slot: PlayerSlot): PlayerView {
     return {
       nickname: this.nicknames[slot],
+      theme: this.themes[slot],
       score: this.game.players[slot].score,
       isConnected: this.isConnected[slot],
       absenceSecondsLeft: toSeconds(this.absenceMs[slot]),
@@ -293,8 +311,18 @@ function toSeconds(ms: number): number {
   return Math.ceil(ms / 1000);
 }
 
-function toRevealedCard({ card, finalValue }: RevealedCard): RevealedCard {
-  return { card, finalValue };
+function toRevealedRound({ played, winner, reason, points }: RoundResult): RevealedRound {
+  return {
+    PLAYER_1: toRevealedCard(played.PLAYER_1),
+    PLAYER_2: toRevealedCard(played.PLAYER_2),
+    winner: winner ?? 'DRAW',
+    reason,
+    points,
+  };
+}
+
+function toRevealedCard({ card, finalValue, isPowerCancelled }: PlayedCard): RevealedCard {
+  return { card, finalValue, isPowerCancelled };
 }
 
 function toSettledRound({ winner, played }: RoundResult): SettledRound {
