@@ -21,6 +21,7 @@ vi.mock('./game/game-connector', async (importOriginal) => ({
 vi.mock('./StatusPanel', () => ({ StatusPanel: () => null }));
 
 const KEY = 'c0ffee00'.repeat(4);
+const NICKNAME = 'Zorglub_42';
 const NAME = 'slayers-remains:seat';
 let connector: FakeConnector;
 
@@ -47,7 +48,10 @@ afterEach(() => {
 const openPage = () => act(() => import('./main'));
 
 function saveTab(): void {
-  sessionStorage.setItem(NAME, JSON.stringify({ code: 'K7M2QX', seatKey: KEY }));
+  sessionStorage.setItem(
+    NAME,
+    JSON.stringify({ code: 'K7M2QX', seatKey: KEY, nickname: NICKNAME }),
+  );
 }
 
 function click(name: string): void {
@@ -58,11 +62,27 @@ function click(name: string): void {
   act(() => button.click());
 }
 
+function fill(id: string, value: string): void {
+  const input = document.getElementById(id);
+  if (!input) throw new Error(`Champ « ${id} » introuvable`);
+  fireEvent.change(input, { target: { value } });
+}
+
+test('une place enregistrée sans pseudo est oubliée', async () => {
+  const text = JSON.stringify({ code: 'K7M2QX', seatKey: KEY });
+  sessionStorage.setItem(NAME, text);
+  localStorage.setItem(NAME, text);
+  await openPage();
+  expect(connector.attempts).toHaveLength(0);
+  expect(document.querySelector('h1')?.textContent).toBe('Slayers Remains');
+  expect(document.body.textContent).not.toContain('Reprendre la partie');
+});
+
 test('un rafraîchissement reprend la partie une seule fois', async () => {
   saveTab();
   await openPage();
   expect(connector.attempts).toHaveLength(1);
-  expect(connector.last).toMatchObject({ code: 'K7M2QX', seatKey: KEY });
+  expect(connector.last).toMatchObject({ code: 'K7M2QX', seatKey: KEY, nickname: NICKNAME });
   expect(document.querySelector('h1')?.textContent).toBe('Retour dans ta partie…');
 });
 
@@ -83,14 +103,14 @@ const WAYS = {
   créer: async () => {
     drawKey();
     await openPage();
+    fill('nickname', NICKNAME);
     click('Créer une partie');
   },
   rejoindre: async () => {
     drawKey();
     await openPage();
-    const input = document.querySelector('input');
-    if (!input) throw new Error('Champ du code introuvable');
-    fireEvent.change(input, { target: { value: 'K7M2QX' } });
+    fill('nickname', NICKNAME);
+    fill('invite-code', 'K7M2QX');
     click('Rejoindre');
   },
 };
@@ -124,14 +144,14 @@ const STEPS: Record<string, () => Promise<void> | void> = {
   },
 };
 
-describe.each(Object.entries(WAYS))('la clé ne fuite pas : %s', (_way, open) => {
+describe.each(Object.entries(WAYS))('ni la clé ni le pseudo ne fuitent : %s', (_way, open) => {
   test.each(Object.entries(STEPS))('%s', async (_step, reach) => {
     const consoleText = watchConsole();
     // Toutes les valeurs, car React réécrit parfois le titre juste après.
     const setTitle = vi.spyOn(document, 'title', 'set');
 
     await open();
-    expect(connector.last.seatKey).toBe(KEY);
+    expect(connector.last).toMatchObject({ seatKey: KEY, nickname: NICKNAME });
     await reach();
     // Une seconde vue de la même phase, comme chaque seconde du minuteur : le titre n'est pas réécrit.
     act(() => connector.last.events.onGame({ ...PLAYING, secondsLeft: 31 }));
@@ -149,6 +169,10 @@ describe.each(Object.entries(WAYS))('la clé ne fuite pas : %s', (_way, open) =>
     };
     for (const [place, text] of Object.entries(places)) {
       expect(text, place).not.toContain(KEY);
+    }
+    // Le pseudo, lui, est public : il a sa place dans la page et dans son champ.
+    for (const place of ['titles', 'url', 'history', 'console'] as const) {
+      expect(places[place], place).not.toContain(NICKNAME);
     }
   });
 });

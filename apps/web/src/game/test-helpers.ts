@@ -1,4 +1,10 @@
-import type { GameView, PlayerSlot, PlayerView, PrivateView } from '@slayers-remains/shared';
+import type {
+  GameView,
+  JoinGameOptions,
+  PlayerSlot,
+  PlayerView,
+  PrivateView,
+} from '@slayers-remains/shared';
 import { inspect } from 'node:util';
 import { vi } from 'vitest';
 import {
@@ -11,13 +17,21 @@ import {
 } from './game-connector';
 
 const PLAYER: PlayerView = {
+  nickname: '',
   score: 0,
   isConnected: true,
   absenceSecondsLeft: 75,
   hasPlayed: false,
   mustPlay: false,
 };
-const COMMON = { secondsLeft: 0, players: { PLAYER_1: PLAYER, PLAYER_2: PLAYER }, rounds: [] };
+const COMMON = {
+  secondsLeft: 0,
+  players: {
+    PLAYER_1: { ...PLAYER, nickname: 'Léo' },
+    PLAYER_2: { ...PLAYER, nickname: 'Maëlle' },
+  },
+  rounds: [],
+};
 
 export const WAITING: GameView = { ...COMMON, phase: 'WAITING' };
 export const PLAYING: GameView = { ...COMMON, phase: 'PLAYING', secondsLeft: 32 };
@@ -50,6 +64,8 @@ export function privateView(slot: PlayerSlot = 'PLAYER_1'): PrivateView {
 /** Une demande de connexion reçue par le faux connecteur, à laquelle le test répond. */
 export class FakeAttempt {
   readonly leave = vi.fn();
+  readonly seatKey: string;
+  readonly nickname: string;
   readonly promise: Promise<RoomLink>;
   private resolve!: (link: RoomLink) => void;
   private reject!: (error: ConnectError) => void;
@@ -58,10 +74,12 @@ export class FakeAttempt {
   constructor(
     /** null pour une création. */
     readonly code: string | null,
-    readonly seatKey: string,
+    options: JoinGameOptions,
     readonly events: RoomEvents,
     readonly signal: AbortSignal,
   ) {
+    this.seatKey = options.seatKey;
+    this.nickname = options.nickname;
     this.promise = new Promise((resolve, reject) => {
       this.resolve = resolve;
       this.reject = reject;
@@ -102,12 +120,17 @@ export class FakeAttempt {
 export class FakeConnector implements GameConnector {
   readonly attempts: FakeAttempt[] = [];
 
-  create(seatKey: string, events: RoomEvents, signal: AbortSignal): Promise<RoomLink> {
-    return this.add(new FakeAttempt(null, seatKey, events, signal));
+  create(options: JoinGameOptions, events: RoomEvents, signal: AbortSignal): Promise<RoomLink> {
+    return this.add(new FakeAttempt(null, options, events, signal));
   }
 
-  join(code: string, seatKey: string, events: RoomEvents, signal: AbortSignal): Promise<RoomLink> {
-    return this.add(new FakeAttempt(code, seatKey, events, signal));
+  join(
+    code: string,
+    options: JoinGameOptions,
+    events: RoomEvents,
+    signal: AbortSignal,
+  ): Promise<RoomLink> {
+    return this.add(new FakeAttempt(code, options, events, signal));
   }
 
   get last(): FakeAttempt {

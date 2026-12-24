@@ -41,14 +41,17 @@ export interface GameSession {
   getState: () => SessionState;
   /** Reprend la partie de cet onglet après un rafraîchissement. Appelé une fois par main.tsx. */
   resumeTab: () => void;
-  create: () => void;
-  /** `code` doit déjà être vérifié. */
-  join: (code: string) => void;
+  /** `nickname` et `code` doivent déjà être vérifiés. */
+  create: (nickname: string) => void;
+  join: (code: string, nickname: string) => void;
   resume: () => void;
   leave: () => void;
 }
 
 const RETRY_MS = 2000;
+
+/** Place demandée. Le code d'une création reste inconnu jusqu'à la réponse du serveur. */
+type NewSeat = Omit<SavedSeat, 'code'> & { code: string | null };
 
 /** Vit hors de React, pour que l'affichage ne puisse ni couper ni doubler une connexion. */
 export function createGameSession(connector: GameConnector, storage: SeatStorage): GameSession {
@@ -57,6 +60,7 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
 
   let intent: Intent = 'CREATE';
   let seatKey = '';
+  let nickname = '';
   /** Inconnu pendant une création, jusqu'à la réponse du serveur. */
   let code: string | null = null;
   let isSaved = false;
@@ -93,12 +97,13 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
     setState(home(notice));
   }
 
-  function start(nextIntent: Intent, seat: { seatKey: string; code: string | null }): void {
+  function start(nextIntent: Intent, seat: NewSeat): void {
     intent = nextIntent;
     seatKey = seat.seatKey;
+    nickname = seat.nickname;
     code = seat.code;
     // Avant la connexion : un rafraîchissement pendant l'attente ne doit pas perdre la place.
-    isSaved = code === null || storage.saveTab({ code, seatKey });
+    isSaved = code === null || storage.saveTab({ code, seatKey, nickname });
     setState({ status: 'CONNECTING', intent, isRetrying: false });
     connect();
   }
@@ -134,10 +139,11 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
     };
 
     request = new AbortController();
+    const options = { seatKey, nickname };
     const connecting =
       code === null
-        ? connector.create(seatKey, events, request.signal)
-        : connector.join(code, seatKey, events, request.signal);
+        ? connector.create(options, events, request.signal)
+        : connector.join(code, options, events, request.signal);
 
     connecting.then(
       (openedLink) => {
@@ -148,7 +154,7 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
         }
         link = openedLink;
         code = openedLink.code;
-        saveOpened({ code, seatKey });
+        saveOpened({ code, seatKey, nickname });
         show();
       },
       (error: unknown) => {
@@ -209,7 +215,10 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
   }
 
   /** Une nouvelle clé par partie, même si ce code est déjà enregistré par un autre onglet. */
-  function startWithNewKey(nextIntent: Intent, nextCode: string | null): void {
+  function startWithNewKey(
+    nextIntent: Intent,
+    seat: { code: string | null; nickname: string },
+  ): void {
     if (state.status !== 'HOME') return;
     let newKey: string;
     try {
@@ -218,7 +227,7 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
       setState(home('UNSUPPORTED'));
       return;
     }
-    start(nextIntent, { seatKey: newKey, code: nextCode });
+    start(nextIntent, { ...seat, seatKey: newKey });
   }
 
   return {
@@ -231,8 +240,8 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
       const seat = storage.readTab();
       if (state.status === 'HOME' && seat !== null) start('RESUME', seat);
     },
-    create: () => startWithNewKey('CREATE', null),
-    join: (nextCode) => startWithNewKey('JOIN', nextCode),
+    create: (nickname) => startWithNewKey('CREATE', { code: null, nickname }),
+    join: (code, nickname) => startWithNewKey('JOIN', { code, nickname }),
     resume() {
       if (state.status !== 'HOME') return;
       const seat = storage.readBrowser();

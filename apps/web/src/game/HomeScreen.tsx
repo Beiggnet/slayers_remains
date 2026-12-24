@@ -1,35 +1,79 @@
-import { INVITE_CODE_LENGTH } from '@slayers-remains/shared';
+import {
+  checkNickname,
+  INVITE_CODE_LENGTH,
+  NICKNAME_MAX_LENGTH,
+  NICKNAME_MIN_LENGTH,
+  type NicknameError,
+} from '@slayers-remains/shared';
 import { type SubmitEvent, useRef, useState } from 'react';
 import type { GameSession, SessionState } from './game-session';
 import { checkInviteCode, type InviteCodeError } from './invite-code';
-import { INVITE_CODE_ERRORS, noticeText } from './messages';
+import { INVITE_CODE_ERRORS, NICKNAME_ERRORS, noticeText } from './messages';
+import { saveNickname } from './nickname-storage';
+import { TextField } from './TextField';
 
 interface Props {
   state: Extract<SessionState, { status: 'HOME' }>;
   session: GameSession;
-  /** Gardé par App : le texte doit rester dans le champ après une connexion refusée. */
+  /** Les deux textes sont gardés par App : ils doivent rester après une connexion refusée. */
+  nicknameText: string;
+  onNicknameTextChange: (text: string) => void;
   codeText: string;
   onCodeTextChange: (text: string) => void;
 }
 
-export function HomeScreen({ state, session, codeText, onCodeTextChange }: Props) {
+interface InputErrors {
+  nickname: NicknameError | null;
+  code: InviteCodeError | null;
+}
+
+export function HomeScreen({
+  state,
+  session,
+  nicknameText,
+  onNicknameTextChange,
+  codeText,
+  onCodeTextChange,
+}: Props) {
   const { notice, canResume } = state;
-  const input = useRef<HTMLInputElement>(null);
-  const [inputError, setInputError] = useState<InviteCodeError | null>(null);
+  const nicknameInput = useRef<HTMLInputElement>(null);
+  const codeInput = useRef<HTMLInputElement>(null);
+  /** Résultat du dernier contrôle. Il remplace la réponse du serveur sur le code précédent. */
+  const [inputErrors, setInputErrors] = useState<InputErrors | null>(null);
 
   const message = notice && noticeText(notice, canResume);
   const isAboutCode = notice === 'NOT_FOUND' || notice === 'FULL';
-  const codeError = inputError ? INVITE_CODE_ERRORS[inputError] : isAboutCode && message;
 
-  function submit(event: SubmitEvent) {
+  function codeErrorText(): string | null {
+    if (inputErrors) return inputErrors.code && INVITE_CODE_ERRORS[inputErrors.code];
+    return isAboutCode ? message : null;
+  }
+
+  function showErrors(errors: InputErrors) {
+    setInputErrors(errors);
+    if (errors.nickname) nicknameInput.current?.focus();
+    else if (errors.code) codeInput.current?.focus();
+  }
+
+  function create() {
+    const nickname = checkNickname(nicknameText);
+    showErrors({ nickname: 'error' in nickname ? nickname.error : null, code: null });
+    if ('error' in nickname) return;
+    saveNickname(nickname.nickname);
+    session.create(nickname.nickname);
+  }
+
+  function join(event: SubmitEvent) {
     event.preventDefault();
-    const check = checkInviteCode(codeText);
-    if ('code' in check) {
-      session.join(check.code);
-      return;
-    }
-    setInputError(check.error);
-    input.current?.focus();
+    const nickname = checkNickname(nicknameText);
+    const code = checkInviteCode(codeText);
+    showErrors({
+      nickname: 'error' in nickname ? nickname.error : null,
+      code: 'error' in code ? code.error : null,
+    });
+    if ('error' in nickname || 'error' in code) return;
+    saveNickname(nickname.nickname);
+    session.join(code.code, nickname.nickname);
   }
 
   return (
@@ -49,33 +93,43 @@ export function HomeScreen({ state, session, codeText, onCodeTextChange }: Props
         </section>
       )}
 
+      {/* Hors du formulaire : la touche Entrée n'y fait rien, car deux actions sont possibles. */}
       <section>
-        <button type="button" className="primary" onClick={session.create}>
+        <TextField
+          ref={nicknameInput}
+          id="nickname"
+          label="Pseudo"
+          help={`De ${NICKNAME_MIN_LENGTH} à ${NICKNAME_MAX_LENGTH} caractères : lettres, chiffres et _. Ton adversaire le verra.`}
+          error={inputErrors?.nickname ? NICKNAME_ERRORS[inputErrors.nickname] : null}
+          value={nicknameText}
+          onTextChange={onNicknameTextChange}
+          autoCapitalize="none"
+          autoComplete="nickname"
+          autoCorrect="off"
+          enterKeyHint="done"
+          aria-required
+        />
+      </section>
+
+      <section>
+        <button type="button" className="primary" onClick={create}>
           Créer une partie
         </button>
       </section>
 
-      <form noValidate onSubmit={submit}>
-        <label htmlFor="invite-code">Code d'invitation</label>
-        <input
-          ref={input}
+      <form noValidate onSubmit={join}>
+        <TextField
+          ref={codeInput}
           id="invite-code"
-          type="text"
+          label="Code d'invitation"
+          help={`${INVITE_CODE_LENGTH} caractères, donnés par ton adversaire.`}
+          error={codeErrorText()}
           value={codeText}
-          onChange={(event) => onCodeTextChange(event.target.value)}
+          onTextChange={onCodeTextChange}
           autoCapitalize="characters"
           autoComplete="off"
-          spellCheck={false}
           enterKeyHint="go"
-          aria-invalid={Boolean(codeError)}
-          aria-describedby={codeError ? 'invite-code-error invite-code-help' : 'invite-code-help'}
         />
-        <p id="invite-code-help">{INVITE_CODE_LENGTH} caractères, donnés par ton adversaire.</p>
-        {codeError && (
-          <p id="invite-code-error" role="alert">
-            {codeError}
-          </p>
-        )}
         <button type="submit">Rejoindre</button>
       </form>
     </>

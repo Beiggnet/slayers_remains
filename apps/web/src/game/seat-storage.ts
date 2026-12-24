@@ -1,9 +1,12 @@
+import { checkNickname } from '@slayers-remains/shared';
 import { isInviteCode } from './invite-code';
 
 /** Place d'un joueur dans une partie. `seatKey` est secrète : elle suffit pour prendre la place. */
 export interface SavedSeat {
   code: string;
   seatKey: string;
+  /** Le serveur l'exige à chaque connexion, même au retour. */
+  nickname: string;
 }
 
 /**
@@ -53,9 +56,9 @@ function read(getStorage: () => Storage): SavedSeat | null {
   }
 }
 
-function save(getStorage: () => Storage, { code, seatKey }: SavedSeat): boolean {
+function save(getStorage: () => Storage, { code, seatKey, nickname }: SavedSeat): boolean {
   try {
-    getStorage().setItem(STORAGE_KEY, JSON.stringify({ code, seatKey }));
+    getStorage().setItem(STORAGE_KEY, JSON.stringify({ code, seatKey, nickname }));
     return true;
   } catch {
     return false;
@@ -79,9 +82,11 @@ function parseSeat(text: string): SavedSeat | null {
     return null;
   }
   if (typeof value !== 'object' || value === null) return null;
-  if (!('code' in value) || !('seatKey' in value)) return null;
-  const { code, seatKey } = value;
+  if (!('code' in value) || !('seatKey' in value) || !('nickname' in value)) return null;
+  const { code, seatKey, nickname } = value;
   if (typeof code !== 'string' || !isInviteCode(code)) return null;
   if (typeof seatKey !== 'string' || !SEAT_KEY.test(seatKey)) return null;
-  return { code, seatKey };
+  if (typeof nickname !== 'string') return null;
+  const check = checkNickname(nickname);
+  return 'nickname' in check ? { code, seatKey, nickname: check.nickname } : null;
 }

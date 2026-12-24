@@ -1,11 +1,26 @@
-import type { PlayerSlot } from '@slayers-remains/shared';
+import type { GameView, PlayerSlot } from '@slayers-remains/shared';
 import { useRef, useState } from 'react';
 
+interface Props {
+  code: string;
+  game: GameView;
+  slot: PlayerSlot;
+}
+
 /** Le créateur attend un adversaire. L'invité, lui, n'attend que si le créateur s'est absenté. */
-export function WaitingScreen({ code, slot }: { code: string; slot: PlayerSlot }) {
-  if (slot === 'PLAYER_1') return <InviteCode code={code} />;
+export function WaitingScreen({ code, game, slot }: Props) {
   return (
-    <p>La partie commencera dès son retour. S'il ne revient pas, elle se fermera toute seule.</p>
+    <>
+      {slot === 'PLAYER_1' ? (
+        <InviteCode code={code} />
+      ) : (
+        <p>
+          Ton adversaire, {game.players.PLAYER_1.nickname}, a créé cette partie. Elle commencera dès
+          son retour. S'il ne revient pas, elle se fermera toute seule.
+        </p>
+      )}
+      <p>Tu joues sous le pseudo {game.players[slot].nickname}.</p>
+    </>
   );
 }
 

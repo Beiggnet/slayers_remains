@@ -37,6 +37,8 @@ const SHORT_ROOM = 'short-game';
 
 const SLOTS: readonly PlayerSlot[] = ['PLAYER_1', 'PLAYER_2'];
 const MINUTE = 60_000;
+/** Pseudo ajouté à toutes les entrées qui n'en donnent pas. */
+const NICKNAME = 'Joueur_Été';
 
 /** Remplace randomInt de node:crypto quand `draw` est défini. */
 const crypto = vi.hoisted(() => ({ draw: null as ((max: number) => number) | null }));
@@ -88,6 +90,8 @@ let port = 0;
 let gameServer: Server;
 const openClients: TestClient[] = [];
 const seatKeys: string[] = [];
+/** Pseudos envoyés par les clients du test, refusés compris. */
+const sentNicknames: string[] = [];
 const logs: string[] = [];
 /** Tout ce que les clients du test ont reçu : trames, réponses HTTP et erreurs. */
 const received: (Uint8Array | string)[] = [];
@@ -103,6 +107,7 @@ class RecordingClient extends Client {
   constructor() {
     super(`http://127.0.0.1:${port}`, {
       fetchFn: async (input: string | URL | Request, init?: RequestInit) => {
+        recordNickname(init?.body);
         const response = await fetch(input, init);
         const body = await response.clone().text();
         this.httpBodies.push(body);
@@ -330,6 +335,27 @@ function seatKeysIn(...sources: (Uint8Array | string)[]): string[] {
   );
 }
 
+/** Garde le pseudo d'une requête. Les plus courts sont ignorés : un journal peut les contenir par hasard. */
+function recordNickname(body: unknown): void {
+  const options: unknown = typeof body === 'string' ? JSON.parse(body) : null;
+  if (typeof options === 'object' && options !== null && 'nickname' in options) {
+    const { nickname } = options;
+    if (typeof nickname === 'string' && nickname.trim().length >= 5) {
+      sentNicknames.push(nickname.trim());
+    }
+  }
+}
+
+/** Pseudos du test présents dans ce texte. */
+function nicknamesIn(text: string): string[] {
+  return sentNicknames.filter((nickname) => text.includes(nickname));
+}
+
+/** `nickname: undefined` dans les options envoie une demande sans pseudo. */
+function withNickname(options: object): object {
+  return { nickname: NICKNAME, ...options };
+}
+
 function newSeatKey(): string {
   const seatKey = randomBytes(16).toString('hex');
   seatKeys.push(seatKey);
@@ -338,12 +364,14 @@ function newSeatKey(): string {
 
 async function createGame(options: object = { seatKey: newSeatKey() }, roomName = GAME_ROOM) {
   const recorder = new RecordingClient();
-  return firstView(new TestClient(recorder, await recorder.create(roomName, options)));
+  return firstView(
+    new TestClient(recorder, await recorder.create(roomName, withNickname(options))),
+  );
 }
 
 async function joinGame(code: string, options: object = { seatKey: newSeatKey() }) {
   const recorder = new RecordingClient();
-  return firstView(new TestClient(recorder, await recorder.joinById(code, options)));
+  return firstView(new TestClient(recorder, await recorder.joinById(code, withNickname(options))));
 }
 
 /** Attend la première vue privée, qui part au battement suivant la confirmation du client. */
@@ -364,7 +392,9 @@ type Reserved = Awaited<ReturnType<typeof reserveSeat>>;
 /** Première moitié d'une entrée : la place est réservée, mais la connexion n'est pas ouverte. */
 async function reserveSeat(code: string, seatKey = newSeatKey()) {
   const recorder = new RecordingClient();
-  const response = await recorder.http.post(`/matchmake/joinById/${code}`, { body: { seatKey } });
+  const response = await recorder.http.post(`/matchmake/joinById/${code}`, {
+    body: withNickname({ seatKey }),
+  });
   return {
     recorder,
     reservation: response.data as Parameters<Client['consumeSeatReservation']>[0],
@@ -388,7 +418,7 @@ async function refusal(entry: Promise<unknown>): Promise<unknown> {
 /** Essaie d'entrer et rend l'erreur reçue, avec tout ce que le client a vu passer. */
 async function failToJoin(code: string, options: object) {
   const recorder = new RecordingClient();
-  return { error: await refusal(recorder.joinById(code, options)), recorder };
+  return { error: await refusal(recorder.joinById(code, withNickname(options))), recorder };
 }
 
 /** Attend que le salon ait traité la fin de cette connexion. */
@@ -499,6 +529,7 @@ async function playRounds(
 
 function player(view: Partial<PlayerView>): PlayerView {
   return {
+    nickname: NICKNAME,
     score: 0,
     isConnected: true,
     absenceSecondsLeft: 75,
@@ -507,6 +538,9 @@ function player(view: Partial<PlayerView>): PlayerView {
     ...view,
   };
 }
+
+/** Place encore libre, ou libérée par un invité parti avant le début. */
+const FREE_SEAT = player({ nickname: '', isConnected: false });
 
 function without(...cards: Card[]): Card[] {
   return CARDS.filter((card) => !cards.includes(card));
@@ -564,15 +598,17 @@ afterEach(async () => {
     await Promise.all(matchMaker.disconnectAll());
     openClients.forEach(({ room }) => room.connection.isOpen && room.connection.close());
 
-    // Pour tous les tests : les journaux ne contiennent aucune clé, ni aucune carte en dehors de
+    // Pour tous les tests : les journaux ne contiennent ni clé, ni pseudo, ni carte en dehors de
     // l'exception que le test a déclarée dans expectedLoggedCards. Aucun client ne reçoit de clé.
     expect(cardsIn(...logs)).toEqual(expectedLoggedCards);
     expect(seatKeysIn(...logs)).toEqual([]);
+    expect(nicknamesIn(logs.join())).toEqual([]);
     expect(seatKeysIn(...received)).toEqual([]);
   } finally {
     // Toujours : un test en échec ne doit pas en faire échouer d'autres.
     openClients.length = 0;
     seatKeys.length = 0;
+    sentNicknames.length = 0;
     logs.length = 0;
     received.length = 0;
     expectedLoggedCards.length = 0;
@@ -591,7 +627,7 @@ describe('entrer dans une partie', () => {
     expect(host.state).toStrictEqual({
       phase: 'WAITING',
       secondsLeft: 0,
-      players: { PLAYER_1: player({}), PLAYER_2: player({ isConnected: false }) },
+      players: { PLAYER_1: player({}), PLAYER_2: FREE_SEAT },
       rounds: [],
     });
 
@@ -772,10 +808,13 @@ describe('entrer dans une partie', () => {
     const stranger = new RecordingClient();
     const seatKey = newSeatKey();
 
-    await expect(stranger.join(GAME_ROOM, { seatKey })).rejects.toMatchObject({
+    await expect(stranger.join(GAME_ROOM, withNickname({ seatKey }))).rejects.toMatchObject({
       code: ErrorCode.MATCHMAKE_INVALID_CRITERIA,
     });
-    const other = new TestClient(stranger, await stranger.joinOrCreate(GAME_ROOM, { seatKey }));
+    const other = new TestClient(
+      stranger,
+      await stranger.joinOrCreate(GAME_ROOM, withNickname({ seatKey })),
+    );
     expect(other.room.roomId).not.toBe(code);
 
     expect(await matchMaker.query({ private: false })).toEqual([]);
@@ -791,7 +830,7 @@ describe('entrer dans une partie', () => {
       ['POST', '/matchmake/join/game'],
     ];
     for (const [method, path] of requests) {
-      const body = method === 'POST' ? JSON.stringify({ seatKey }) : null;
+      const body = method === 'POST' ? JSON.stringify(withNickname({ seatKey })) : null;
       const response = await fetch(`http://127.0.0.1:${port}${path}`, {
         method,
         body,
@@ -808,6 +847,251 @@ describe('entrer dans une partie', () => {
       const body = JSON.parse(recorder.httpBodies[0] ?? '') as object;
       expect(Object.keys(body).sort()).toEqual(['name', 'processId', 'roomId', 'sessionId']);
     }
+  });
+});
+
+describe('pseudo', () => {
+  const entry = (nickname?: unknown) => ({ seatKey: newSeatKey(), nickname });
+
+  const refused: [string, unknown][] = [
+    ['absent', undefined],
+    ['null', null],
+    ['nombre', 123456],
+    ['booléen', true],
+    ['tableau', ['Maëlle']],
+    ['objet', { nickname: 'Maëlle', length: 6 }],
+    ['vide', ''],
+    ['espaces', '     '],
+    ['trop court', 'a'],
+    ['trop long', 'a'.repeat(25)],
+    ['50 000 caractères', 'a'.repeat(50_000)],
+    ['espace au milieu', 'Jean Paul'],
+    ['tiret', 'Jean-Paul'],
+    ['balise', '<b>Jean</b>'],
+    ['emoji', 'Maëlle\u{1F600}'],
+    ['caractère invisible', 'Maëlle\u200B'],
+    ['cyrillique', 'M\u0430ëlle'],
+    ['uniquement des _', '_____'],
+  ];
+
+  test.each(refused)('refusé avant toute création de salon : %s', async (_, nickname) => {
+    const onCreate = vi.spyOn(GameRoom.prototype, 'onCreate');
+    for (const method of ['create', 'joinOrCreate'] as const) {
+      const recorder = new RecordingClient();
+      const error = await refusal(recorder[method](GAME_ROOM, entry(nickname)));
+      expect(error).toMatchObject({ code: ErrorCode.AUTH_FAILED, message: 'Entrée refusée.' });
+      expect(recorder.frames).toEqual([]);
+    }
+    expect(onCreate).not.toHaveBeenCalled();
+    expect(await matchMaker.query({})).toEqual([]);
+
+    // L'espion voit bien les vraies créations.
+    await createGame();
+    expect(onCreate).toHaveBeenCalledOnce();
+  });
+
+  test.each(refused)('refusé sans réserver de place : %s', async (_, nickname) => {
+    const { code, host, room } = await startWaiting();
+    host.takeNews();
+    const reserve = vi.spyOn(room, '_reserveSeat');
+
+    const byCode = await failToJoin(code, entry(nickname));
+    const byName = new RecordingClient();
+    const errors = [byCode.error, await refusal(byName.join(GAME_ROOM, entry(nickname)))];
+    for (const error of errors) {
+      expect(error).toMatchObject({ code: ErrorCode.AUTH_FAILED, message: 'Entrée refusée.' });
+    }
+    expect([...byCode.recorder.frames, ...byName.frames]).toEqual([]);
+    expect(reserve).not.toHaveBeenCalled();
+    await host.sync();
+    expect(host.takeNews()).toEqual({ shared: [], views: [] });
+
+    // La seconde place est toujours libre.
+    const guest = await joinGame(code);
+    expect(reserve).toHaveBeenCalledOnce();
+    expect(guest.privateViews).toStrictEqual([privateView('PLAYER_2')]);
+    expect(guest.state.phase).toBe('PLAYING');
+  });
+
+  test('des options qui ne sont pas un objet sont refusées sans créer de salon', async () => {
+    for (const body of ['null', '[]', '"Maëlle"', '42']) {
+      const response = await fetch(`http://127.0.0.1:${port}/matchmake/create/${GAME_ROOM}`, {
+        method: 'POST',
+        body,
+        headers: { 'content-type': 'application/json' },
+      });
+      expect(response.ok, body).toBe(false);
+    }
+    expect(await matchMaker.query({})).toEqual([]);
+  });
+
+  /** Pseudos vus par ce joueur, dans l'ordre des places. */
+  const seenBy = ({ state: { players } }: TestClient) => [
+    players.PLAYER_1.nickname,
+    players.PLAYER_2.nickname,
+  ];
+
+  /** Partie entre Léo et Maëlle, dont les pseudos sont envoyés avec des bords et des accents séparés. */
+  async function startNamedGame() {
+    const keys: Record<PlayerSlot, string> = { PLAYER_1: newSeatKey(), PLAYER_2: newSeatKey() };
+    const host = await createGame({ seatKey: keys.PLAYER_1, nickname: ' Le\u0301onard ' });
+    const code = host.room.roomId;
+    expect(seenBy(host)).toEqual(['Léonard', '']);
+    const guest = await joinGame(code, { seatKey: keys.PLAYER_2, nickname: 'Mae\u0308lle' });
+    await host.sync();
+    const clients: Record<PlayerSlot, TestClient> = { PLAYER_1: host, PLAYER_2: guest };
+    return { code, keys, host, guest, clients, room: serverRoom(code) };
+  }
+
+  test('les deux joueurs reçoivent les deux pseudos nettoyés, fin comprise', async () => {
+    const { host, guest } = await startNamedGame();
+    expect([seenBy(host), seenBy(guest)]).toEqual([
+      ['Léonard', 'Maëlle'],
+      ['Léonard', 'Maëlle'],
+    ]);
+    await guest.room.leave();
+    await host.sync();
+    expect(host.state.phase).toBe('FINISHED');
+    expect(seenBy(host)).toEqual(['Léonard', 'Maëlle']);
+  });
+
+  test('deux joueurs peuvent avoir le même pseudo', async () => {
+    const host = await createGame(entry('Maëlle'));
+    const guest = await joinGame(host.room.roomId, entry('Maëlle'));
+    expect(seenBy(guest)).toEqual(['Maëlle', 'Maëlle']);
+    expect(guest.state.phase).toBe('PLAYING');
+  });
+
+  test.each(SLOTS)('%s ne change pas de pseudo en revenant', async (slot) => {
+    const game = await startNamedGame();
+    const { code, keys, clients } = game;
+    const other = clients[opponentOf(slot)];
+    const opponentNickname = slot === 'PLAYER_1' ? 'Maëlle' : 'Léonard';
+
+    await clients[slot].drop();
+    for (const nickname of ['Imposteur', opponentNickname]) {
+      const back = await joinGame(code, { seatKey: keys[slot], nickname });
+      await other.sync();
+      expect(back.privateViews[0]?.slot).toBe(slot);
+      expect(seenBy(back)).toEqual(['Léonard', 'Maëlle']);
+      expect(seenBy(other)).toEqual(['Léonard', 'Maëlle']);
+    }
+  });
+
+  test("le créateur coupé pendant l'attente ne change pas de pseudo en revenant", async () => {
+    const seatKey = newSeatKey();
+    const host = await createGame({ seatKey, nickname: 'Léonard' });
+    const code = host.room.roomId;
+    await host.drop();
+
+    const back = await joinGame(code, { seatKey, nickname: 'Imposteur' });
+    expect(back.state.phase).toBe('WAITING');
+    expect(back.privateViews[0]?.slot).toBe('PLAYER_1');
+    expect(seenBy(back)).toEqual(['Léonard', '']);
+
+    const guest = await joinGame(code, entry('Maëlle'));
+    expect(seenBy(guest)).toEqual(['Léonard', 'Maëlle']);
+  });
+
+  test.each(SLOTS)('%s coupé après la fin ne change pas de pseudo en revenant', async (slot) => {
+    const { code, keys, host, guest, clients, room } = await startNamedGame();
+    const other = clients[opponentOf(slot)];
+    host.play(0, 'REMOVAL');
+    guest.play(0, 'BEATER');
+    await settleBoth(host, guest);
+    room.tick(4_000);
+    await settleBoth(host, guest);
+    expect(other.state.phase).toBe('FINISHED');
+    await clients[slot].drop();
+
+    const back = await joinGame(code, { seatKey: keys[slot], nickname: 'Imposteur' });
+    await other.sync();
+    expect(back.state.phase).toBe('FINISHED');
+    expect(back.privateViews[0]?.slot).toBe(slot);
+    expect(seenBy(back)).toEqual(['Léonard', 'Maëlle']);
+    expect(seenBy(other)).toEqual(['Léonard', 'Maëlle']);
+  });
+
+  test.each(SLOTS)(
+    'un retour de %s sans pseudo valide est refusé, mais sa place reste à lui',
+    async (slot) => {
+      const { code, keys, clients } = await startNamedGame();
+      await clients[slot].drop();
+      for (const nickname of [undefined, 'Jean-Paul', '_____']) {
+        const { error, recorder } = await failToJoin(code, { seatKey: keys[slot], nickname });
+        expect(error).toMatchObject({ code: ErrorCode.AUTH_FAILED, message: 'Entrée refusée.' });
+        expect(recorder.frames).toEqual([]);
+      }
+      const back = await joinGame(code, { seatKey: keys[slot], nickname: 'Autre_nom' });
+      expect(back.privateViews[0]?.slot).toBe(slot);
+      expect(seenBy(back)).toEqual(['Léonard', 'Maëlle']);
+    },
+  );
+
+  test.each<[string, (guest: TestClient) => Promise<unknown>]>([
+    ['coupé', (guest) => guest.drop()],
+    ['parti', (guest) => guest.room.leave()],
+  ])("le pseudo d'un invité %s avant le début est effacé", async (_, exit) => {
+    const game = await startWaiting();
+    await game.host.drop();
+    const seatKey = newSeatKey();
+    const first = await joinGame(game.code, { seatKey, nickname: 'Maëlle' });
+    expect(seenBy(first)).toEqual([NICKNAME, 'Maëlle']);
+    await exit(first);
+    expect(game.room.state.players.PLAYER_2.nickname).toBe('');
+
+    // Le même invité revient par une nouvelle entrée : son nouveau pseudo compte.
+    const again = await joinGame(game.code, { seatKey, nickname: 'Zoé_2' });
+    expect(seenBy(again)).toEqual([NICKNAME, 'Zoé_2']);
+    await exit(again);
+
+    const other = await joinGame(game.code, entry('Autre_nom'));
+    expect(seenBy(other)).toEqual([NICKNAME, 'Autre_nom']);
+    const host = await comeBack(game, 'PLAYER_1');
+    expect(seenBy(host)).toEqual([NICKNAME, 'Autre_nom']);
+  });
+
+  test('aucun message ne change le pseudo pendant la partie', async () => {
+    const { host, guest } = await startNamedGame();
+    await settleBoth(host, guest);
+    host.takeNews();
+    guest.takeNews();
+    for (const type of ['nickname', 'set-nickname', PRIVATE_VIEW, PLAY_CARD]) {
+      host.room.send(type, { nickname: 'Imposteur' });
+      host.room.send(type, { round: 0, card: 'DOUBLE', nickname: 'Imposteur' });
+    }
+    await settleBoth(host, guest);
+    expect([host.takeNews(), guest.takeNews()]).toEqual([
+      { shared: [], views: [] },
+      { shared: [], views: [] },
+    ]);
+    expect(seenBy(guest)).toEqual(['Léonard', 'Maëlle']);
+  });
+
+  test('un tiers refusé ne reçoit pas les pseudos des joueurs', async () => {
+    const { code } = await startNamedGame();
+    const { error, recorder } = await failToJoin(code, entry('Curieux'));
+    expect(error).toMatchObject({ code: ErrorCode.AUTH_FAILED });
+    const seen = [...recorder.frames, ...recorder.httpBodies].map((part) =>
+      Buffer.from(part).toString(),
+    );
+    expect(seen.join()).not.toMatch(/Léonard|Maëlle/);
+  });
+
+  test('les journaux ne contiennent aucun pseudo, refus et panne compris', async () => {
+    const { code, room, host } = await startNamedGame();
+    await failToJoin(code, entry('Curieux'));
+    await failToJoin(code, entry('Jean-Paul'));
+    room.isBroken = true;
+    room.wait(45_000);
+    host.play(0, 'DOUBLE');
+    await host.sync();
+
+    expect(logs.join()).toContain('Entrée refusée.');
+    expect(logs.join()).toContain('panne simulée');
+    expect(sentNicknames).toEqual(['Le\u0301onard', 'Mae\u0308lle', 'Curieux', 'Jean-Paul']);
+    // Le contrôle final cherche le texte envoyé ; les formes nettoyées sont cherchées ici.
+    expect(logs.join()).not.toMatch(/Léonard|Maëlle|Curieux|Jean-Paul/);
   });
 });
 
@@ -1563,9 +1847,13 @@ describe('fin de partie et erreurs', () => {
     }
   });
 
-  test('le contrôle des journaux trouve une clé et une carte au fond d’une exception', () => {
+  test('le contrôle des journaux trouve une clé, un pseudo et une carte au fond d’une exception', () => {
     const seatKey = newSeatKey();
-    const secrets = { options: { seatKey }, payload: { round: 0, card: 'DOUBLE' } };
+    recordNickname(JSON.stringify({ nickname: NICKNAME }));
+    const secrets = {
+      options: { seatKey, nickname: NICKNAME },
+      payload: { round: 0, card: 'DOUBLE' },
+    };
     const writers = [
       () => console.error(Object.assign(new Error('panne'), secrets)),
       () => new Logger('test').error({ client: { data: secrets } }),
@@ -1574,6 +1862,7 @@ describe('fin de partie et erreurs', () => {
       write();
       expect(cardsIn(logs.join())).toEqual(['DOUBLE']);
       expect(logs.join()).toContain(seatKey);
+      expect(nicknamesIn(logs.join())).toEqual([NICKNAME]);
       logs.length = 0;
     }
   });
@@ -2329,7 +2618,12 @@ describe("attente d'un adversaire", () => {
       expect(firstBack.state).toStrictEqual({
         phase: 'WAITING',
         secondsLeft: 0,
-        players: bySlot(first, player({}), player({ isConnected: false })),
+        // La place de l'invité est libérée, celle du créateur lui est gardée.
+        players: bySlot(
+          first,
+          player({}),
+          second === 'PLAYER_2' ? FREE_SEAT : player({ isConnected: false }),
+        ),
         rounds: [],
       });
       const secondBack = await comeBack(game, second);
@@ -2467,7 +2761,7 @@ describe('fermeture du salon', () => {
   test('un salon jamais rejoint se ferme tout seul', async () => {
     const recorder = new RecordingClient();
     const response = await recorder.http.post(`/matchmake/create/${SHORT_ROOM}`, {
-      body: { seatKey: newSeatKey() },
+      body: withNickname({ seatKey: newSeatKey() }),
     });
     const { roomId } = response.data as { roomId: string };
     expect(matchMaker.getLocalRoomById(roomId)).toBeDefined();

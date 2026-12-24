@@ -53,7 +53,7 @@ function playRounds(match: Match, me: PlayerSlot, rounds: [Card, Card][]): void 
 }
 
 function player(view: Pick<PlayerView, 'score' | 'hasPlayed' | 'mustPlay'>): PlayerView {
-  return { isConnected: true, absenceSecondsLeft: 75, ...view };
+  return { nickname: '', isConnected: true, absenceSecondsLeft: 75, ...view };
 }
 
 const choosing = (score: number) => player({ score, hasPlayed: false, mustPlay: true });
@@ -484,6 +484,32 @@ describe('actions refusées, sans aucun changement des vues', () => {
     match.start();
     expect(allViews(match)).toStrictEqual(before);
   });
+});
+
+test('chaque pseudo est public, à sa place, du début à la fin', () => {
+  const match = new Match(pickFirst);
+  const nicknames = () => {
+    const { PLAYER_1, PLAYER_2 } = match.publicView().players;
+    return [PLAYER_1.nickname, PLAYER_2.nickname];
+  };
+  expect(nicknames()).toEqual(['', '']);
+
+  match.setNickname('PLAYER_2', 'Maëlle');
+  expect(nicknames()).toEqual(['', 'Maëlle']);
+  match.setNickname('PLAYER_2', '');
+  match.setNickname('PLAYER_1', 'Léo');
+  expect(nicknames()).toEqual(['Léo', '']);
+
+  match.setNickname('PLAYER_2', 'Zoé');
+  match.start();
+  expect(nicknames()).toEqual(['Léo', 'Zoé']);
+  reveal(match, 'PLAYER_1', 'REMOVAL', 'BEATER');
+  expect(nicknames()).toEqual(['Léo', 'Zoé']);
+  endReveal(match);
+  expect(match.publicView().phase).toBe('FINISHED');
+  expect(nicknames()).toEqual(['Léo', 'Zoé']);
+  // La vue privée ne change pas.
+  expect(JSON.stringify(match.privateView('PLAYER_1'))).not.toMatch(/Léo|Zoé/);
 });
 
 test('modifier une vue reçue ne change pas la partie', () => {

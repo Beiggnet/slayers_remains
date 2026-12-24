@@ -27,6 +27,11 @@ export interface JoinGameOptions {
    * au joueur qui revient. Secret : ne jamais la renvoyer.
    */
   seatKey: string;
+  /**
+   * Accepté par checkNickname(), sinon l'entrée est refusée. Exigé aussi au retour, où il est ignoré :
+   * la place garde le pseudo de la première entrée.
+   */
+  nickname: string;
 }
 
 export interface PlayCardMessage {
@@ -37,6 +42,8 @@ export interface PlayCardMessage {
 
 /** Ce que les deux joueurs savent d'un joueur. */
 export interface PlayerView {
+  /** Vide quand la place est libre. */
+  nickname: string;
   score: number;
   /** Faux aussi quand la place est libre, avant le début. */
   isConnected: boolean;

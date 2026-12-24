@@ -38,8 +38,13 @@ export interface RoomLink {
 
 /** Une connexion ratée est toujours rejetée avec une ConnectError. */
 export interface GameConnector {
-  create(seatKey: string, events: RoomEvents, signal: AbortSignal): Promise<RoomLink>;
-  join(code: string, seatKey: string, events: RoomEvents, signal: AbortSignal): Promise<RoomLink>;
+  create(options: JoinGameOptions, events: RoomEvents, signal: AbortSignal): Promise<RoomLink>;
+  join(
+    code: string,
+    options: JoinGameOptions,
+    events: RoomEvents,
+    signal: AbortSignal,
+  ): Promise<RoomLink>;
 }
 
 /** L'état reconstruit par le SDK. Seule sa copie sort de ce fichier. */
@@ -52,14 +57,10 @@ const REQUEST_TIMEOUT_MS = 10_000;
 
 export function createGameConnector(): GameConnector {
   return {
-    create: (seatKey, events, signal) => {
-      const options: JoinGameOptions = { seatKey };
-      return connect(() => createClient(signal).create<SyncedState>(GAME_ROOM, options), events);
-    },
-    join: (code, seatKey, events, signal) => {
-      const options: JoinGameOptions = { seatKey };
-      return connect(() => createClient(signal).joinById<SyncedState>(code, options), events);
-    },
+    create: (options, events, signal) =>
+      connect(() => createClient(signal).create<SyncedState>(GAME_ROOM, options), events),
+    join: (code, options, events, signal) =>
+      connect(() => createClient(signal).joinById<SyncedState>(code, options), events),
   };
 }
 

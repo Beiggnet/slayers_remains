@@ -3,6 +3,7 @@ import { ConnectingScreen } from './game/ConnectingScreen';
 import type { GameSession, Intent, SessionState } from './game/game-session';
 import { HomeScreen } from './game/HomeScreen';
 import { LeaveButton } from './game/LeaveButton';
+import { readNickname } from './game/nickname-storage';
 import { ScreenTitle } from './game/ScreenTitle';
 import { StartedScreen } from './game/StartedScreen';
 import { WaitingScreen } from './game/WaitingScreen';
@@ -14,6 +15,7 @@ const DOUBLE_CLICK_MS = 500;
 /** Affiche l'écran qui correspond à l'état de la session. */
 export function App({ session }: { session: GameSession }) {
   const state = useSyncExternalStore(session.subscribe, session.getState);
+  const [nicknameText, setNicknameText] = useState(readNickname);
   const [codeText, setCodeText] = useState('');
   const lastClickAt = useRef(-Infinity);
 
@@ -40,6 +42,8 @@ export function App({ session }: { session: GameSession }) {
           <HomeScreen
             state={state}
             session={session}
+            nicknameText={nicknameText}
+            onNicknameTextChange={setNicknameText}
             codeText={codeText}
             onCodeTextChange={setCodeText}
           />
@@ -71,9 +75,9 @@ function RoomScreen({ state }: { state: Extract<SessionState, { status: 'IN_ROOM
         </p>
       )}
       {game.phase === 'WAITING' ? (
-        <WaitingScreen code={code} slot={mine.slot} />
+        <WaitingScreen code={code} game={game} slot={mine.slot} />
       ) : (
-        <StartedScreen game={game} />
+        <StartedScreen game={game} slot={mine.slot} />
       )}
     </>
   );

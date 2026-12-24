@@ -12,6 +12,7 @@ import {
 } from '@colyseus/core';
 import { Logger } from '@nestjs/common';
 import {
+  checkNickname,
   PLAY_CARD,
   type PlayerSlot,
   PRIVATE_VIEW,
@@ -61,6 +62,14 @@ export class GameRoom extends Room<{ state: GameState }> {
   /** Temps passé sans joueur pour garder le salon ouvert. */
   private unattendedMs = 0;
   private isClosed = false;
+
+  /**
+   * Colyseus l'appelle avant de créer un salon ou de réserver une place : un pseudo refusé ne laisse
+   * donc ni salon vide ni place bloquée. La clé n'est vérifiée que dans takeSeat().
+   */
+  static override onAuth(_token: string, options: unknown): Promise<boolean> {
+    return readNickname(options) === null ? Promise.reject(entryRefused()) : Promise.resolve(true);
+  }
 
   // Les options viennent du client : elles sont ignorées ici, et relues dans onJoin.
   override async onCreate(): Promise<void> {
@@ -167,10 +176,14 @@ export class GameRoom extends Room<{ state: GameState }> {
       throw new ServerError(ErrorCode.MATCHMAKE_EXPIRED, 'Partie fermée.');
     }
     const seatKey = readSeatKey(options);
+    const nickname = readNickname(options);
     const knownSlot = seatKey === null ? undefined : this.seats.get(seatKey);
-    if (seatKey === null || (knownSlot === undefined && this.seats.size >= 2)) {
-      // Même réponse dans tous les cas, pour ne pas dire ce qui est faux.
-      throw new ServerError(ErrorCode.AUTH_FAILED, 'Entrée refusée.');
+    if (
+      seatKey === null ||
+      nickname === null ||
+      (knownSlot === undefined && this.seats.size >= 2)
+    ) {
+      throw entryRefused();
     }
 
     const slot = knownSlot ?? (this.seats.size === 0 ? 'PLAYER_1' : 'PLAYER_2');
@@ -180,6 +193,10 @@ export class GameRoom extends Room<{ state: GameState }> {
     // Dès la première place prise, seul close() ferme le salon : un joueur coupé doit le retrouver.
     this.autoDispose = false;
 
+    if (knownSlot === undefined) {
+      // Au retour, le pseudo envoyé est ignoré : il ne change pas pendant une partie.
+      this.match.setNickname(slot, nickname);
+    }
     this.match.setConnected(slot, true);
     if (this.players.size === 2) {
       // Sans effet si la partie a déjà commencé.
@@ -211,6 +228,7 @@ export class GameRoom extends Room<{ state: GameState }> {
         this.seats.delete(seatKey);
       }
     }
+    this.match.setNickname(slot, '');
   }
 
   /** Ne renvoie rien au client, que la carte soit acceptée ou non. */
@@ -248,6 +266,23 @@ export class GameRoom extends Room<{ state: GameState }> {
   private slotOf(client: Client): PlayerSlot | undefined {
     return [...this.players].find(([, player]) => player.client === client)?.[0];
   }
+}
+
+/** Même réponse dans tous les cas, pour ne pas dire ce qui est faux. */
+function entryRefused(): ServerError {
+  return new ServerError(ErrorCode.AUTH_FAILED, 'Entrée refusée.');
+}
+
+/** Rend le pseudo nettoyé, ou `null` s'il est absent ou refusé. */
+function readNickname(options: unknown): string | null {
+  if (typeof options !== 'object' || options === null || !('nickname' in options)) {
+    return null;
+  }
+  if (typeof options.nickname !== 'string') {
+    return null;
+  }
+  const check = checkNickname(options.nickname);
+  return 'nickname' in check ? check.nickname : null;
 }
 
 function readSeatKey(options: unknown): string | null {

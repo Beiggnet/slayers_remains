@@ -1,4 +1,9 @@
-import { INVITE_CODE_LENGTH } from '@slayers-remains/shared';
+import {
+  INVITE_CODE_LENGTH,
+  NICKNAME_MAX_LENGTH,
+  NICKNAME_MIN_LENGTH,
+  type NicknameError,
+} from '@slayers-remains/shared';
 import type { Notice } from './game-session';
 import type { InviteCodeError } from './invite-code';
 
@@ -20,6 +25,13 @@ export function noticeText(notice: Notice, canResume: boolean): string {
     ? `${text} Si c'est la tienne, utilise « Reprendre la partie ».`
     : text;
 }
+
+export const NICKNAME_ERRORS: Record<NicknameError, string> = {
+  EMPTY: 'Choisis un pseudo pour jouer.',
+  CHARACTER: 'Utilise seulement des lettres, des chiffres et _, sans espace.',
+  ONLY_UNDERSCORES: 'Ton pseudo doit contenir au moins une lettre ou un chiffre.',
+  LENGTH: `Ton pseudo doit faire entre ${NICKNAME_MIN_LENGTH} et ${NICKNAME_MAX_LENGTH} caractères.`,
+};
 
 export const INVITE_CODE_ERRORS: Record<InviteCodeError, string> = {
   EMPTY: "Saisis le code d'invitation.",

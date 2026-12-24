@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import type { GameView, PlayerSlot } from '@slayers-remains/shared';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { App } from './App';
 import type { CloseReason, ConnectFailure } from './game/game-connector';
 import { createGameSession, type GameSession } from './game/game-session';
+import { readNickname, saveNickname } from './game/nickname-storage';
 import { createSeatStorage } from './game/seat-storage';
 import {
   FakeConnector,
@@ -19,7 +21,8 @@ import {
 vi.mock('./StatusPanel', () => ({ StatusPanel: () => null }));
 
 const CODE = 'K7M2QX';
-const SAVED = { code: CODE, seatKey: 'a'.repeat(32) };
+const NICKNAME = 'Léo';
+const SAVED = { code: CODE, seatKey: 'a'.repeat(32), nickname: 'Zoé_1' };
 const storage = createSeatStorage();
 let connector: FakeConnector;
 let session: GameSession;
@@ -45,11 +48,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const show = () => render(<App session={session} />);
+/** Accueil d'un joueur qui n'a encore jamais choisi de pseudo. */
+const showEmpty = () => render(<App session={session} />);
+/** Accueil dont le pseudo est déjà rempli. */
+function show() {
+  saveNickname(NICKNAME);
+  return showEmpty();
+}
 const heading = () => screen.getByRole('heading', { level: 1 });
 const button = (name: string) => screen.getByRole('button', { name });
 const click = (name: string) => fireEvent.click(button(name));
 const field = () => screen.getByRole<HTMLInputElement>('textbox', { name: "Code d'invitation" });
+const nicknameField = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Pseudo' });
 const dialog = () => screen.queryByRole('dialog');
 
 const fail = (failure: ConnectFailure) => act(() => connector.last.fail(failure));
@@ -66,7 +76,7 @@ function submitCode(text: string): void {
 /** Affiche le salon tel que le voit ce joueur. */
 async function enter(game: GameView = WAITING, slot: PlayerSlot = 'PLAYER_1'): Promise<void> {
   show();
-  act(() => (slot === 'PLAYER_1' ? session.create() : session.join(CODE)));
+  act(() => (slot === 'PLAYER_1' ? session.create(NICKNAME) : session.join(CODE, NICKNAME)));
   await act(() => connector.last.enter(game, slot));
 }
 
@@ -201,6 +211,179 @@ describe('accueil', () => {
   });
 });
 
+describe('pseudo', () => {
+  const type = (text: string) => fireEvent.change(nicknameField(), { target: { value: text } });
+  const describedBy = (input: HTMLElement) => input.getAttribute('aria-describedby')?.split(' ');
+
+  test('le champ vient avant les deux actions et explique le format', () => {
+    showEmpty();
+    expect(nicknameField().value).toBe('');
+    expect(
+      screen.getByText('De 2 à 24 caractères : lettres, chiffres et _. Ton adversaire le verra.')
+        .id,
+    ).toBe(nicknameField().getAttribute('aria-describedby'));
+    expect(nicknameField().getAttribute('aria-required')).toBe('true');
+    expect(nicknameField().getAttribute('aria-invalid')).toBe('false');
+    expect(nicknameField().hasAttribute('maxlength')).toBe(false);
+    const following = Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(nicknameField().compareDocumentPosition(button('Créer une partie'))).toBe(following);
+    // Hors de tout formulaire : la touche Entrée ne lance rien.
+    expect(nicknameField().form).toBeNull();
+  });
+
+  test.each([
+    ['', 'Choisis un pseudo pour jouer.'],
+    ['   ', 'Choisis un pseudo pour jouer.'],
+    ['Léo Max', 'Utilise seulement des lettres, des chiffres et _, sans espace.'],
+    ['Léo-Max', 'Utilise seulement des lettres, des chiffres et _, sans espace.'],
+    ['_', 'Ton pseudo doit contenir au moins une lettre ou un chiffre.'],
+    ['__', 'Ton pseudo doit contenir au moins une lettre ou un chiffre.'],
+    ['L', 'Ton pseudo doit faire entre 2 et 24 caractères.'],
+    ['W'.repeat(25), 'Ton pseudo doit faire entre 2 et 24 caractères.'],
+  ])('%j est refusé sans être envoyé, en créant comme en rejoignant', (text, message) => {
+    showEmpty();
+    fireEvent.change(field(), { target: { value: CODE } });
+    type(text);
+    for (const action of ['Créer une partie', 'Rejoindre']) {
+      nicknameField().blur();
+      click(action);
+      const alert = screen.getByRole('alert');
+      expect(alert.textContent).toBe(message);
+      expect(describedBy(nicknameField())).toContain(alert.id);
+      expect(nicknameField().getAttribute('aria-invalid')).toBe('true');
+      expect(field().getAttribute('aria-invalid')).toBe('false');
+      expect(document.activeElement).toBe(nicknameField());
+      expect(nicknameField().value).toBe(text);
+    }
+    expect(connector.attempts).toHaveLength(0);
+    expect(readNickname()).toBe('');
+  });
+
+  test('pseudo et code invalides : deux erreurs, curseur sur la première', () => {
+    showEmpty();
+    submitCode('K7M');
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts.map((alert) => alert.textContent)).toEqual([
+      'Choisis un pseudo pour jouer.',
+      'Le code contient 6 caractères.',
+    ]);
+    expect(describedBy(nicknameField())).toContain(alerts[0]?.id);
+    expect(describedBy(field())).toContain(alerts[1]?.id);
+    expect(document.activeElement).toBe(nicknameField());
+
+    // Créer ne se plaint que du pseudo.
+    click('Créer une partie');
+    expect(screen.getByRole('alert').textContent).toBe('Choisis un pseudo pour jouer.');
+    expect(connector.attempts).toHaveLength(0);
+  });
+
+  test("l'erreur du serveur sur l'ancien code disparaît au contrôle suivant", async () => {
+    show();
+    submitCode(CODE);
+    await fail('NOT_FOUND');
+    type('');
+    submitCode('ABCDEF');
+    expect(screen.getByRole('alert').textContent).toBe('Choisis un pseudo pour jouer.');
+  });
+
+  test('créer envoie et retient le pseudo nettoyé, sans toucher au champ', async () => {
+    showEmpty();
+    // « é » en deux codes, comme sur certains appareils.
+    const typed = ' Le\u0301o ';
+    type(typed);
+    click('Créer une partie');
+    expect(connector.last).toMatchObject({ code: null, nickname: 'L\u00E9o' });
+    expect(readNickname()).toBe('L\u00E9o');
+    await fail('UNREACHABLE');
+    expect(nicknameField().value).toBe(typed);
+  });
+
+  test('rejoindre envoie le pseudo, qui reste après un refus', async () => {
+    showEmpty();
+    type('Max_2');
+    submitCode(CODE);
+    expect(connector.last).toMatchObject({ code: CODE, nickname: 'Max_2' });
+    await fail('REFUSED');
+    expect(nicknameField().value).toBe('Max_2');
+    expect(nicknameField().getAttribute('aria-invalid')).toBe('false');
+  });
+
+  test('rejoindre retient le pseudo', () => {
+    showEmpty();
+    type('Max_2');
+    fireEvent.change(field(), { target: { value: CODE } });
+    click('Rejoindre');
+    expect(connector.attempts).toHaveLength(1);
+    expect(readNickname()).toBe('Max_2');
+  });
+
+  test("un code invalide n'enregistre pas le pseudo : aucune demande n'est partie", () => {
+    showEmpty();
+    type('Max_2');
+    fireEvent.change(field(), { target: { value: 'K7M' } });
+    click('Rejoindre');
+    expect(connector.attempts).toHaveLength(0);
+    expect(readNickname()).toBe('');
+  });
+
+  test('la touche Entrée dans le pseudo ne lance aucune connexion', () => {
+    showEmpty();
+    type('Max_2');
+    fireEvent.change(field(), { target: { value: CODE } });
+    const enter = { key: 'Enter', code: 'Enter', keyCode: 13, charCode: 13 };
+    fireEvent.keyDown(nicknameField(), enter);
+    fireEvent.keyPress(nicknameField(), enter);
+    fireEvent.keyUp(nicknameField(), enter);
+    expect(connector.attempts).toHaveLength(0);
+    expect(heading().textContent).toBe('Slayers Remains');
+  });
+
+  test('le champ est prérempli, et une valeur abîmée est ignorée', () => {
+    show();
+    expect(nicknameField().value).toBe(NICKNAME);
+    cleanup();
+    localStorage.setItem('slayers-remains:nickname', '<b>Léo</b>');
+    showEmpty();
+    expect(nicknameField().value).toBe('');
+  });
+
+  test('stockage bloqué : on peut jouer, et le champ garde son texte', async () => {
+    const forbid = () => {
+      throw new DOMException('Accès refusé', 'SecurityError');
+    };
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(forbid);
+    showEmpty();
+    type('Max');
+    click('Créer une partie');
+    expect(connector.last.nickname).toBe('Max');
+    await fail('UNREACHABLE');
+    expect(nicknameField().value).toBe('Max');
+  });
+
+  test.each(['', 'pas valide !'])('reprendre ignore le champ, ici %j', (text) => {
+    storage.saveBrowser(SAVED);
+    session = createGameSession(connector, storage);
+    showEmpty();
+    type(text);
+    click('Reprendre la partie');
+    expect(connector.last).toMatchObject(SAVED);
+  });
+
+  test("seul le code s'affiche en majuscules", () => {
+    const style = document.createElement('style');
+    // Vitest vide les fichiers CSS importés.
+    style.textContent = readFileSync('src/index.css', 'utf8');
+    document.head.append(style);
+    try {
+      showEmpty();
+      expect(getComputedStyle(field()).textTransform).toBe('uppercase');
+      expect(getComputedStyle(nicknameField()).textTransform).not.toBe('uppercase');
+    } finally {
+      style.remove();
+    }
+  });
+});
+
 describe('double clic', () => {
   /**
    * Clic à la souris ou au doigt. `detail` reste à 1 : certains navigateurs ne comptent pas les
@@ -328,6 +511,7 @@ describe('attente', () => {
     // Masqué au lecteur d'écran, qui lit la version épelée.
     expect(screen.getByText(CODE).getAttribute('aria-hidden')).toBe('true');
     expect(screen.getByText('K, 7, M, 2, Q, X')).toBeTruthy();
+    expect(screen.getByText('Tu joues sous le pseudo Léo.')).toBeTruthy();
     expect(document.title).toBe('Ta partie est prête - Slayers Remains');
   });
 
@@ -336,9 +520,10 @@ describe('attente', () => {
     expect(heading().textContent).toBe('En attente du retour du créateur');
     expect(
       screen.getByText(
-        "La partie commencera dès son retour. S'il ne revient pas, elle se fermera toute seule.",
+        "Ton adversaire, Léo, a créé cette partie. Elle commencera dès son retour. S'il ne revient pas, elle se fermera toute seule.",
       ),
     ).toBeTruthy();
+    expect(screen.getByText('Tu joues sous le pseudo Maëlle.')).toBeTruthy();
     expect(screen.queryByText(CODE)).toBeNull();
     click('Quitter');
     expect(connector.last.leave).toHaveBeenCalledOnce();
@@ -456,6 +641,25 @@ describe('partie commencée', () => {
     const timer = screen.getByText('Temps restant : 32 s');
     expect(timer.closest('[role], [aria-live]')).toBeNull();
   });
+
+  test.each<[PlayerSlot, string]>([
+    ['PLAYER_1', 'Toi : Léo. Ton adversaire : Maëlle.'],
+    ['PLAYER_2', 'Toi : Maëlle. Ton adversaire : Léo.'],
+  ])('affiche les pseudos du bon côté pour %s', async (slot, text) => {
+    await enter(PLAYING, slot);
+    expect(screen.getByText(text)).toBeTruthy();
+    receive(FINISHED);
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+
+  test.each<PlayerSlot>(['PLAYER_1', 'PLAYER_2'])(
+    'deux pseudos identiques restent distingués pour %s',
+    async (slot) => {
+      const { PLAYER_1 } = PLAYING.players;
+      await enter({ ...PLAYING, players: { PLAYER_1, PLAYER_2: PLAYER_1 } }, slot);
+      expect(screen.getByText('Toi : Léo. Ton adversaire : Léo.')).toBeTruthy();
+    },
+  );
 
   test.each([PLAYING, REVEALING, FINISHED])(
     "n'affiche aucune carte, phase $phase",

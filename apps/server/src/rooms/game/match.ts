@@ -47,6 +47,7 @@ export class Match {
   private playedCards: Record<PlayerSlot, Card | null> = { PLAYER_1: null, PLAYER_2: null };
   /** Temps restant pour poser une carte ou pour la révélation. */
   private timerMs = 0;
+  private nicknames: Record<PlayerSlot, string> = { PLAYER_1: '', PLAYER_2: '' };
   private isConnected: Record<PlayerSlot, boolean> = { PLAYER_1: true, PLAYER_2: true };
   private absenceMs: Record<PlayerSlot, number> = { PLAYER_1: ABSENCE_MS, PLAYER_2: ABSENCE_MS };
   private bothAbsentMs = BOTH_ABSENT_MS;
@@ -91,6 +92,11 @@ export class Match {
         this.spendTimer(stepMs);
       }
     }
+  }
+
+  /** Pseudo déjà vérifié, ou `''` quand la place se libère. */
+  setNickname(slot: PlayerSlot, nickname: string): void {
+    this.nicknames[slot] = nickname;
   }
 
   setConnected(slot: PlayerSlot, isConnected: boolean): void {
@@ -261,6 +267,7 @@ export class Match {
 
   private playerView(slot: PlayerSlot): PlayerView {
     return {
+      nickname: this.nicknames[slot],
       score: this.game.players[slot].score,
       isConnected: this.isConnected[slot],
       absenceSecondsLeft: toSeconds(this.absenceMs[slot]),

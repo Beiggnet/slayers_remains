@@ -14,6 +14,7 @@ import type {
 
 const PlayerState = schema(
   {
+    nickname: t.string().default(''),
     score: t.number().default(0),
     isConnected: t.boolean().default(false),
     absenceSecondsLeft: t.number().default(0),
@@ -89,6 +90,7 @@ export function copyGameView(view: GameView, state: GameState): void {
 }
 
 function copyPlayer(view: PlayerView, state: PlayerState): void {
+  state.nickname = view.nickname;
   state.score = view.score;
   state.isConnected = view.isConnected;
   state.absenceSecondsLeft = view.absenceSecondsLeft;
