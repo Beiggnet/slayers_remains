@@ -5,6 +5,9 @@ export type PlayerSlot = 'PLAYER_1' | 'PLAYER_2';
 
 /** Salon Colyseus d'une partie. */
 export const GAME_ROOM = 'game';
+/** Sans I, L, O, 0 ni 1, qui se confondent à la lecture. */
+export const INVITE_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const INVITE_CODE_LENGTH = 6;
 /** Message du client vers le serveur : PlayCardMessage. */
 export const PLAY_CARD = 'play-card';
 /** Message du serveur vers un seul client : PrivateView. */

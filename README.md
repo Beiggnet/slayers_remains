@@ -8,7 +8,7 @@ Il faut Git et Docker.
 
 1. Copier `.env.example` en `.env`, puis y remplacer les deux valeurs `a-remplacer`.
 2. Lancer `docker compose up --build --watch`.
-3. Ouvrir http://localhost:5173 : le serveur, la base de données et le temps réel doivent être « Connecté ».
+3. Ouvrir http://localhost:5173 : en bas de l'accueil, le serveur, la base de données et le temps réel doivent être « Connecté ».
 
 Les modifications du code sont prises en compte automatiquement. `Ctrl+C` arrête tout ; les données de la base sont conservées.
 

@@ -1,0 +1,486 @@
+// @vitest-environment jsdom
+import type { GameView, PlayerSlot } from '@slayers-remains/shared';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { App } from './App';
+import type { CloseReason, ConnectFailure } from './game/game-connector';
+import { createGameSession, type GameSession } from './game/game-session';
+import { createSeatStorage } from './game/seat-storage';
+import {
+  FakeConnector,
+  FINISHED,
+  PLAYING,
+  privateView,
+  REVEALING,
+  WAITING,
+} from './game/test-helpers';
+
+// Il interroge le serveur, absent pendant les tests.
+vi.mock('./StatusPanel', () => ({ StatusPanel: () => null }));
+
+const CODE = 'K7M2QX';
+const SAVED = { code: CODE, seatKey: 'a'.repeat(32) };
+const storage = createSeatStorage();
+let connector: FakeConnector;
+let session: GameSession;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  sessionStorage.clear();
+  localStorage.clear();
+  // jsdom ne connaît pas encore les fenêtres modales.
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+  connector = new FakeConnector();
+  session = createGameSession(connector, storage);
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const show = () => render(<App session={session} />);
+const heading = () => screen.getByRole('heading', { level: 1 });
+const button = (name: string) => screen.getByRole('button', { name });
+const click = (name: string) => fireEvent.click(button(name));
+const field = () => screen.getByRole<HTMLInputElement>('textbox', { name: "Code d'invitation" });
+const dialog = () => screen.queryByRole('dialog');
+
+const fail = (failure: ConnectFailure) => act(() => connector.last.fail(failure));
+const close = (reason: CloseReason) => act(() => connector.last.close(reason));
+const receive = (game: GameView) => act(() => connector.last.events.onGame(game));
+
+function submitCode(text: string): void {
+  fireEvent.change(field(), { target: { value: text } });
+  const { form } = field();
+  if (!form) throw new Error('Le champ doit être dans un formulaire');
+  fireEvent.submit(form);
+}
+
+/** Affiche le salon tel que le voit ce joueur. */
+async function enter(game: GameView = WAITING, slot: PlayerSlot = 'PLAYER_1'): Promise<void> {
+  show();
+  act(() => (slot === 'PLAYER_1' ? session.create() : session.join(CODE)));
+  await act(() => connector.last.enter(game, slot));
+}
+
+describe('accueil', () => {
+  test('propose de créer et de rejoindre, sans reprise', () => {
+    show();
+    expect(heading().textContent).toBe('Slayers Remains');
+    expect(document.title).toBe('Slayers Remains');
+    expect(screen.getAllByRole('button').map((element) => element.textContent)).toEqual([
+      'Créer une partie',
+      'Rejoindre',
+    ]);
+    expect(screen.getByText('6 caractères, donnés par ton adversaire.').id).toBe(
+      field().getAttribute('aria-describedby'),
+    );
+    expect(field().hasAttribute('maxlength')).toBe(false);
+    expect(field().getAttribute('autocapitalize')).toBe('characters');
+    expect(field().getAttribute('autocomplete')).toBe('off');
+    expect(field().getAttribute('spellcheck')).toBe('false');
+    expect(field().getAttribute('enterkeyhint')).toBe('go');
+    // Le focus ne bouge pas au premier affichage.
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  test('propose la reprise et prévient de ce que coûte une autre partie', () => {
+    storage.saveBrowser(SAVED);
+    session = createGameSession(connector, storage);
+    show();
+    expect(screen.getByText('Tu as peut-être une partie en cours.')).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Si elle est ouverte dans un autre onglet, elle y sera fermée. Créer ou rejoindre une autre partie abandonne celle-ci : tu la perdras si tu n'y reviens pas à temps.",
+      ),
+    ).toBeTruthy();
+    click('Reprendre la partie');
+    expect(connector.last).toMatchObject(SAVED);
+    expect(heading().textContent).toBe('Retour dans ta partie…');
+  });
+
+  test('le formulaire envoie le code nettoyé', () => {
+    show();
+    // Un bouton « submit » dans le formulaire : la touche Entrée l'utilise aussi.
+    expect(button('Rejoindre').getAttribute('type')).toBe('submit');
+    fireEvent.change(field(), { target: { value: ' k7m-2qx ' } });
+    expect(field().value).toBe(' k7m-2qx ');
+    click('Rejoindre');
+    expect(connector.last.code).toBe(CODE);
+    expect(heading().textContent).toBe('Connexion à la partie…');
+  });
+
+  test.each([
+    ['', "Saisis le code d'invitation."],
+    ['K7M', 'Le code contient 6 caractères.'],
+    ['K7M2Q0', 'Le code ne contient jamais I, L, O, 0 ni 1. Vérifie-le.'],
+    ['K7M2Q/', 'Le code ne contient que des lettres et des chiffres.'],
+  ])('le code %j est refusé sans être envoyé', (text, message) => {
+    show();
+    submitCode(text);
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toBe(message);
+    expect(field().getAttribute('aria-describedby')?.split(' ')).toContain(alert.id);
+    expect(field().getAttribute('aria-invalid')).toBe('true');
+    expect(document.activeElement).toBe(field());
+    expect(field().value).toBe(text);
+    expect(connector.attempts).toHaveLength(0);
+  });
+
+  test.each<[ConnectFailure, boolean, string]>([
+    [
+      'NOT_FOUND',
+      false,
+      'Aucune partie ne correspond à ce code. Vérifie-le ou demandes-en un nouveau.',
+    ],
+    ['REFUSED', false, 'Cette partie est déjà complète.'],
+    [
+      'REFUSED',
+      true,
+      "Cette partie est déjà complète. Si c'est la tienne, utilise « Reprendre la partie ».",
+    ],
+  ])('en rejoignant, %s (partie enregistrée : %s)', async (failure, isSaved, message) => {
+    if (isSaved) storage.saveBrowser(SAVED);
+    show();
+    submitCode('k7m-2qx');
+    await fail(failure);
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toBe(message);
+    expect(field().getAttribute('aria-describedby')?.split(' ')).toContain(alert.id);
+    expect(field().value).toBe('k7m-2qx');
+    expect(document.activeElement).toBe(heading());
+  });
+
+  test('création impossible', async () => {
+    show();
+    click('Créer une partie');
+    expect(heading().textContent).toBe('Création de la partie…');
+    await fail('UNREACHABLE');
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Le serveur ne répond pas. Vérifie ta connexion, puis réessaie.',
+    );
+    expect(field().getAttribute('aria-invalid')).toBe('false');
+  });
+
+  test('navigateur trop ancien', () => {
+    vi.stubGlobal('crypto', undefined);
+    show();
+    click('Créer une partie');
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Ce navigateur ne permet pas de jouer. Mets-le à jour ou essaie avec un autre.',
+    );
+  });
+
+  test.each<[CloseReason, string]>([
+    ['ROOM_CLOSED', "Le créateur n'est pas revenu. La partie est fermée."],
+    ['REPLACED', 'Ta partie est maintenant ouverte dans un autre onglet.'],
+    ['LEFT', 'Cette partie est terminée ou a expiré.'],
+  ])('retour après %s', async (reason, message) => {
+    await enter();
+    close(reason);
+    expect(screen.getByRole('alert').textContent).toBe(message);
+    expect(document.activeElement).toBe(heading());
+  });
+
+  test.each<[ConnectFailure, string]>([
+    ['NOT_FOUND', 'Cette partie est terminée ou a expiré.'],
+    ['REFUSED', "Ta place a été prise par quelqu'un d'autre."],
+  ])('reprise refusée : %s', async (failure, message) => {
+    storage.saveTab(SAVED);
+    session.resumeTab();
+    show();
+    await fail(failure);
+    expect(screen.getByRole('alert').textContent).toBe(message);
+  });
+});
+
+describe('double clic', () => {
+  /**
+   * Clic à la souris ou au doigt. `detail` reste à 1 : certains navigateurs ne comptent pas les
+   * touchers rapprochés.
+   */
+  const press = (name: string) => fireEvent.click(button(name), { detail: 1 });
+  /** Le bouton du second clic est celui que le premier a fait apparaître sous le doigt. */
+  function pressTwice(first: string, second: string, gapMs: number): void {
+    press(first);
+    vi.advanceTimersByTime(gapMs);
+    press(second);
+  }
+
+  test.each([0, 80, 200, 499])(
+    "« Créer une partie » n'est pas annulé par le second clic, %i ms après",
+    (gapMs) => {
+      show();
+      pressTwice('Créer une partie', 'Annuler', gapMs);
+      expect(heading().textContent).toBe('Création de la partie…');
+      expect(connector.attempts).toHaveLength(1);
+    },
+  );
+
+  test("« Rejoindre » n'est pas annulé par le second clic", () => {
+    show();
+    fireEvent.change(field(), { target: { value: CODE } });
+    pressTwice('Rejoindre', 'Annuler', 80);
+    expect(heading().textContent).toBe('Connexion à la partie…');
+  });
+
+  test.each(['Créer une partie', 'Rejoindre'])(
+    '« Annuler » ne lance pas « %s », apparu dessous',
+    (next) => {
+      show();
+      fireEvent.change(field(), { target: { value: CODE } });
+      press('Créer une partie');
+      vi.advanceTimersByTime(1000);
+      pressTwice('Annuler', next, 80);
+      expect(heading().textContent).toBe('Slayers Remains');
+      expect(connector.attempts).toHaveLength(1);
+    },
+  );
+
+  test("« Retour à l'accueil » ne crée pas une autre partie", async () => {
+    await enter(FINISHED);
+    pressTwice("Retour à l'accueil", 'Créer une partie', 80);
+    expect(heading().textContent).toBe('Slayers Remains');
+    expect(connector.attempts).toHaveLength(1);
+  });
+
+  test('dans la fenêtre : ni défaite immédiate, ni autre partie créée ensuite', async () => {
+    await enter(PLAYING);
+    pressTwice('Quitter la partie', 'Quitter et perdre', 80);
+    expect(dialog()).not.toBeNull();
+    expect(connector.last.leave).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1000);
+    pressTwice('Quitter et perdre', 'Créer une partie', 80);
+    expect(connector.last.leave).toHaveBeenCalledOnce();
+    expect(heading().textContent).toBe('Slayers Remains');
+    expect(connector.attempts).toHaveLength(1);
+  });
+
+  test('deux clics séparés marchent tous les deux', () => {
+    show();
+    pressTwice('Créer une partie', 'Annuler', 500);
+    expect(heading().textContent).toBe('Slayers Remains');
+  });
+
+  test('au clavier, deux appuis rapprochés marchent tous les deux', () => {
+    show();
+    // Entrée et Espace produisent un clic dont `detail` vaut 0.
+    fireEvent.click(button('Créer une partie'), { detail: 0 });
+    fireEvent.click(button('Annuler'), { detail: 0 });
+    expect(connector.attempts).toHaveLength(1);
+    expect(heading().textContent).toBe('Slayers Remains');
+  });
+});
+
+describe('connexion en cours', () => {
+  test('signale un essai raté et permet d’annuler', async () => {
+    show();
+    submitCode(CODE);
+    await fail('UNREACHABLE');
+    expect(screen.getByRole('status').textContent).toBe(
+      'Le serveur ne répond pas. Nouvel essai en cours…',
+    );
+    click('Annuler');
+    expect(heading().textContent).toBe('Slayers Remains');
+  });
+
+  test('quitter pendant une reprise demande une confirmation', () => {
+    storage.saveTab(SAVED);
+    session.resumeTab();
+    show();
+    click('Quitter la partie');
+    expect(dialog()?.textContent).toContain(
+      'Quitter la partie ? Si elle a commencé, tu la perdras.',
+    );
+    expect(session.getState().status).toBe('CONNECTING');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Quitter la partie' })[1] as Element);
+    expect(session.getState().status).toBe('HOME');
+  });
+});
+
+describe('attente', () => {
+  test("la fenêtre ouverte pendant une reprise se ferme à l'entrée", async () => {
+    storage.saveTab(SAVED);
+    session.resumeTab();
+    show();
+    click('Quitter la partie');
+    expect(dialog()).not.toBeNull();
+    await act(() => connector.last.enter());
+    expect(heading().textContent).toBe('Ta partie est prête');
+    expect(dialog()).toBeNull();
+  });
+
+  test('le créateur voit son code', async () => {
+    await enter();
+    expect(heading().textContent).toBe('Ta partie est prête');
+    expect(document.activeElement).toBe(heading());
+    expect(
+      screen.getByText('Envoie ce code à ton adversaire. La partie commencera dès son arrivée.'),
+    ).toBeTruthy();
+    // Masqué au lecteur d'écran, qui lit la version épelée.
+    expect(screen.getByText(CODE).getAttribute('aria-hidden')).toBe('true');
+    expect(screen.getByText('K, 7, M, 2, Q, X')).toBeTruthy();
+    expect(document.title).toBe('Ta partie est prête - Slayers Remains');
+  });
+
+  test("l'invité attend le créateur, et part sans confirmation", async () => {
+    await enter(WAITING, 'PLAYER_2');
+    expect(heading().textContent).toBe('En attente du retour du créateur');
+    expect(
+      screen.getByText(
+        "La partie commencera dès son retour. S'il ne revient pas, elle se fermera toute seule.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(CODE)).toBeNull();
+    click('Quitter');
+    expect(connector.last.leave).toHaveBeenCalledOnce();
+    expect(heading().textContent).toBe('Slayers Remains');
+  });
+
+  test('copie réussie', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    await enter();
+    await act(async () => {
+      click('Copier le code');
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(CODE);
+    expect(screen.getByText('Code copié').getAttribute('role')).toBe('status');
+  });
+
+  test.each([
+    ['refusé', { clipboard: { writeText: () => Promise.reject(new Error('refus')) } }],
+    ['absent', {}],
+  ])('presse-papiers %s : le code est sélectionné', async (_case, navigator) => {
+    vi.stubGlobal('navigator', navigator);
+    await enter();
+    await act(async () => {
+      click('Copier le code');
+      await Promise.resolve();
+    });
+    expect(
+      screen.getByText('Copie impossible ici. Le code est sélectionné : copie-le toi-même.'),
+    ).toBeTruthy();
+    expect(window.getSelection()?.toString()).toBe(CODE);
+  });
+
+  test('stockage bloqué', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Refusé', 'SecurityError');
+    });
+    const warning =
+      "Ton navigateur bloque l'enregistrement. Si tu fermes ou rafraîchis cette page, tu perdras ta place.";
+    await enter();
+    expect(screen.getByText(warning)).toBeTruthy();
+    receive(PLAYING);
+    expect(screen.getByText(warning)).toBeTruthy();
+  });
+
+  test('connexion perdue, puis retrouvée', async () => {
+    await enter();
+    const lost = 'Connexion perdue. Nouvel essai en cours…';
+    expect(screen.queryByText(lost)).toBeNull();
+    close('LOST');
+    expect(screen.getByText(lost).getAttribute('role')).toBe('status');
+    expect(button('Fermer la partie')).toBeTruthy();
+    await act(() => connector.last.enter());
+    expect(screen.queryByText(lost)).toBeNull();
+  });
+});
+
+describe('confirmation du départ', () => {
+  test('le créateur ferme sa partie', async () => {
+    await enter();
+    click('Fermer la partie');
+    const question = 'Fermer la partie ? Le code ne marchera plus.';
+    expect(screen.getByRole('dialog', { name: question })).toBeTruthy();
+    expect(document.activeElement).toBe(button('Rester'));
+
+    click('Rester');
+    expect(dialog()).toBeNull();
+    expect(connector.last.leave).not.toHaveBeenCalled();
+
+    click('Fermer la partie');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Fermer la partie' })[1] as Element);
+    expect(connector.last.leave).toHaveBeenCalledOnce();
+    expect(heading().textContent).toBe('Slayers Remains');
+  });
+
+  test('quitter une partie commencée la fait perdre', async () => {
+    await enter(PLAYING);
+    click('Quitter la partie');
+    expect(dialog()?.textContent).toContain('Quitter la partie ? Tu perdras immédiatement.');
+    expect(connector.last.leave).not.toHaveBeenCalled();
+    click('Quitter et perdre');
+    expect(connector.last.leave).toHaveBeenCalledOnce();
+  });
+
+  test('la fenêtre se ferme si la partie commence', async () => {
+    await enter();
+    click('Fermer la partie');
+    expect(dialog()).not.toBeNull();
+    receive(PLAYING);
+    expect(dialog()).toBeNull();
+    expect(connector.last.leave).not.toHaveBeenCalled();
+    expect(heading().textContent).toBe('La partie a commencé');
+    expect(document.activeElement).toBe(heading());
+  });
+
+  test('elle se ferme à chaque phase, mais pas à chaque seconde', async () => {
+    await enter(PLAYING);
+    click('Quitter la partie');
+    receive({ ...PLAYING, secondsLeft: 31 });
+    expect(dialog()).not.toBeNull();
+    receive(REVEALING);
+    expect(dialog()).toBeNull();
+  });
+});
+
+describe('partie commencée', () => {
+  test('annonce un écran provisoire et le temps restant', async () => {
+    await enter(PLAYING);
+    expect(
+      screen.getByText(
+        "Le plateau n'est pas encore construit : tu ne peux pas choisir tes cartes. À la fin de chaque minuteur, le serveur en joue une au hasard pour toi.",
+      ),
+    ).toBeTruthy();
+    const timer = screen.getByText('Temps restant : 32 s');
+    expect(timer.closest('[role], [aria-live]')).toBeNull();
+  });
+
+  test.each([PLAYING, REVEALING, FINISHED])(
+    "n'affiche aucune carte, phase $phase",
+    async (game) => {
+      await enter(game);
+      act(() =>
+        connector.last.events.onPrivateView({
+          ...privateView(),
+          playedCard: 'DOUBLE',
+          opponentCard: 'CANCEL',
+          hasBoost: true,
+        }),
+      );
+      const html = document.documentElement.outerHTML;
+      for (const card of privateView().hand) expect(html).not.toContain(card);
+      expect(html).not.toMatch(/Flèche|Voyante|Gobelins|Prince|Bouffon|Forgeron|Chevalier/i);
+    },
+  );
+
+  test('la fin ramène à l’accueil sans confirmation', async () => {
+    await enter(PLAYING);
+    receive(FINISHED);
+    expect(heading().textContent).toBe('La partie est terminée.');
+    expect(screen.queryByText(/Temps restant/)).toBeNull();
+    click("Retour à l'accueil");
+    expect(heading().textContent).toBe('Slayers Remains');
+  });
+});
