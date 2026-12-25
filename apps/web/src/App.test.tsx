@@ -876,7 +876,7 @@ describe('confirmation du départ', () => {
     ],
   ];
   const OFFLINE =
-    "Quitter la partie ? Tu ne pourras plus y revenir. Ton adversaire ne sera pas prévenu tout de suite. Si elle n'est pas déjà terminée, tu la perdras quand ton temps d'absence sera épuisé.";
+    "Quitter la partie ? Tu ne pourras plus y revenir. Ton adversaire ne sera pas prévenu tout de suite. Si elle n'est pas déjà décidée, tu la perdras quand ton temps d'absence sera épuisé.";
 
   describe.each<PlayerSlot>(['PLAYER_1', 'PLAYER_2'])('en jeu, %s', (slot) => {
     test.each(IN_GAME)('en ligne : %s', async (_case, game, question, accept) => {

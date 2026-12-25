@@ -97,7 +97,7 @@ function inGameConfirmation(game: GameView, isOnline: boolean): Confirmation {
   if (!isOnline) {
     return {
       question:
-        "Quitter la partie ? Tu ne pourras plus y revenir. Ton adversaire ne sera pas prévenu tout de suite. Si elle n'est pas déjà terminée, tu la perdras quand ton temps d'absence sera épuisé.",
+        "Quitter la partie ? Tu ne pourras plus y revenir. Ton adversaire ne sera pas prévenu tout de suite. Si elle n'est pas déjà décidée, tu la perdras quand ton temps d'absence sera épuisé.",
       accept: 'Quitter quand même',
     };
   }
