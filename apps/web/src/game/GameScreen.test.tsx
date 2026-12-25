@@ -14,12 +14,23 @@ import {
   type SettledRound,
 } from '@slayers-remains/shared';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { cardName } from '../theme/cards';
 import { THEMES } from '../theme/themes';
 import { GameScreen } from './GameScreen';
 import { opponentOf } from './slots';
 import { FINISHED, PLAYING, privateView, REVEALING, withPlayers } from './test-helpers';
+
+/** Vide la mémoire de tout ce qui n'est plus utilisé. */
+async function collectGarbage(): Promise<void> {
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc') as () => void;
+  // Un objet reste en mémoire jusqu'à la fin de la tâche qui l'a créé.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  collect();
+}
 
 const SLOTS: PlayerSlot[] = ['PLAYER_1', 'PLAYER_2'];
 const TO_PLAY = { mustPlay: true, hasPlayed: false };
@@ -94,6 +105,11 @@ const slotTexts = (name: 'Toi' | 'Ton adversaire') =>
 const slotText = (name: 'Toi' | 'Ton adversaire', round: number) => slotTexts(name)[round - 1];
 const slotHtml = (name: 'Toi' | 'Ton adversaire', round: number) =>
   row(name).querySelectorAll('li')[round - 1]?.innerHTML ?? '';
+/** Adresses des dessins, sans le dossier commun. */
+const drawings = (parent: Element) =>
+  [...parent.querySelectorAll('img')].map((image) =>
+    image.getAttribute('src')?.replace('/src/assets/', ''),
+  );
 const button = (name: string) => screen.getByRole('button', { name });
 const poseButton = () => screen.queryByRole('button', { name: 'Poser cette carte' });
 const handNames = () =>
@@ -109,6 +125,10 @@ const CARD_WORDS = [
 function expectNoCard(html: string): void {
   for (const word of CARD_WORDS) expect(html).not.toContain(word);
   expect(html).not.toMatch(/valeur/i);
+  // Les seuls dessins permis sont les dos et les décors.
+  for (const [, src] of html.matchAll(/src="([^"]*)"/g)) {
+    expect(src).toMatch(/^\/src\/assets\/(cards\/[a-z-]+\/back|sceneries\/[a-z-]+)\.svg$/);
+  }
 }
 
 describe.each(SLOTS)('messages, %s', (slot) => {
@@ -340,8 +360,83 @@ describe.each(SLOTS)('plateau, %s', (slot) => {
     ].map((html) => html.replace(/Manche \d/, ''));
     expect(new Set(backs).size).toBe(1);
     expect(backs[0]).toBe(
-      '<div class="card card-back"><span class="visually-hidden"> : carte face cachée</span></div>',
+      '<div class="card card-back"><span class="visually-hidden"> : carte face cachée</span>' +
+        '<img class="card-art" alt="" src="/src/assets/cards/medieval/back.svg"></div>',
     );
+  });
+
+  test('duel mixte : dessins, dos et décor sont ceux du propriétaire de la ligne', () => {
+    const themes = [{ theme: 3 }, { theme: 1 }] as const;
+    const rounds = [won(slot, 'BOOST'), won(other, 'BEATER')];
+    const { update } = show(
+      sides({ ...PLAYING, rounds }, slot, { ...POSED, ...themes[0] }, { ...POSED, ...themes[1] }),
+      mine,
+    );
+    const back = (id: string) => `cards/${id}/back.svg`;
+    const [myBack, theirBack] = [back('martial-arts'), back('sci-fi')];
+    expect(drawings(row('Toi'))).toEqual([
+      ...['sceneries/martial-arts.svg', 'cards/martial-arts/BOOST.svg'],
+      ...[myBack, myBack],
+    ]);
+    expect(drawings(row('Ton adversaire'))).toEqual([
+      ...['sceneries/sci-fi.svg', theirBack, 'cards/sci-fi/BEATER.svg'],
+      theirBack,
+    ]);
+    expect(drawings(query('.hand'))).toEqual(
+      ['REMOVAL', 'REVEAL', 'REVERSE', 'DOUBLE', 'CANCEL', 'BOOST', 'BEATER'].map(
+        (card) => `cards/martial-arts/${card}.svg`,
+      ),
+    );
+
+    const revealed = reveal(
+      slot,
+      { card: 'CANCEL' },
+      { card: 'REVERSE' },
+      { winner: slot, reason: 'HIGHEST_VALUE', points: 1 },
+    );
+    update(sides(revealed, slot, ...themes), mine);
+    expect(drawings(row('Toi'))).toContain('cards/martial-arts/CANCEL.svg');
+    expect(drawings(row('Ton adversaire'))).toContain('cards/sci-fi/REVERSE.svg');
+  });
+
+  test('chaque dessin est muet, et aucun texte n’est posé à même un décor', () => {
+    const game = reveal(
+      slot,
+      { card: 'BOOST', finalValue: 8, isPowerCancelled: true },
+      { card: 'CANCEL' },
+      { winner: slot, reason: 'HIGHEST_VALUE', points: 1 },
+    );
+    show({ ...game, rounds: [won(slot, 'REVEAL')] }, mine);
+    const images = [...document.querySelectorAll('img')];
+    expect(images.length).toBeGreaterThan(0);
+    expect(images.map((image) => image.getAttribute('alt'))).toEqual(images.map(() => ''));
+
+    const texts = document.createTreeWalker(board(), NodeFilter.SHOW_TEXT);
+    let count = 0;
+    while (texts.nextNode()) {
+      const parent = texts.currentNode.parentElement;
+      if (parent?.closest('.visually-hidden')) continue;
+      count++;
+      // Fonds sombres contrôlés dans themes.test.ts. Un emplacement vide n'a pas de dessin.
+      const support = '.player, .card-empty, .card-value, .card-caption';
+      expect(parent?.closest(support), texts.currentNode.textContent ?? '').toBeTruthy();
+    }
+    expect(count).toBeGreaterThan(10);
+  });
+
+  test.each([
+    [0, 0],
+    [2, 2],
+    [4, 4],
+    [5, 4],
+  ])('score %i : %i losanges pleins, muets, et le nombre écrit', (score, filled) => {
+    show(sides(PLAYING, slot, { score }, { score: 1 }), mine);
+    const pips = row('Toi').querySelector('.pips');
+    expect(pips?.getAttribute('aria-hidden')).toBe('true');
+    expect(pips?.children).toHaveLength(4);
+    expect(pips?.querySelectorAll('.won')).toHaveLength(filled);
+    expect(row('Ton adversaire').querySelectorAll('.pip.won')).toHaveLength(1);
+    expect(row('Toi').querySelector('.score')?.textContent).toBe(`Score : ${score}`);
   });
 
   test('révélation : valeur avec le bonus et pouvoir annulé, sans lire la vue privée', () => {
@@ -385,18 +480,92 @@ describe.each(SLOTS)('plateau, %s', (slot) => {
         rounds: [isTie ? BOTH_HIDDEN : won(other, 'BEATER')],
       };
       update(next, { ...mine, hand: without('BOOST') });
-      const live = document.body.innerHTML;
-      expect(live).not.toMatch(/Forgeron|BOOST/);
+      const live = board().outerHTML + message().outerHTML;
+      expect(document.body.innerHTML).not.toMatch(/Forgeron|BOOST/);
       if (isTie) expectNoCard(board().outerHTML);
       expect(slotText('Toi', 1)).toBe('Manche 1 : carte face cachée');
 
-      // Après un retour, la page est exactement la même.
+      // Le retour part de zéro : la moindre trace gardée jusque-là ferait une différence.
       cleanup();
       show(next, { ...mine, hand: without('BOOST') });
+      expect(board().outerHTML + message().outerHTML).toBe(live);
       expect(slotText('Toi', 1)).toBe('Manche 1 : carte face cachée');
       expect(document.body.innerHTML).not.toMatch(/Forgeron|BOOST/);
     },
   );
+
+  test.each(['gagnée', 'perdue', 'égalité'])(
+    'une carte recachée redevient exactement le dos de son univers : manche %s',
+    (outcome) => {
+      const winner = { gagnée: slot, perdue: other, égalité: 'DRAW' as const }[outcome] ?? 'DRAW';
+      const themes = [{ theme: 1 }, { theme: 3 }] as const;
+      const { update } = show(
+        sides(
+          reveal(
+            slot,
+            { card: 'BOOST', finalValue: 8 },
+            { card: 'BOOST', finalValue: 8 },
+            { winner, reason: winner === 'DRAW' ? 'TIE' : 'HIGHEST_VALUE', points: 1 },
+          ),
+          slot,
+          ...themes,
+        ),
+        mine,
+      );
+      const rounds = [winner === 'DRAW' ? BOTH_HIDDEN : won(winner, 'BOOST')];
+      const back = (id: string) =>
+        '<div class="card card-back"><span class="visually-hidden">Manche 1 : carte face cachée</span>' +
+        `<img class="card-art" alt="" src="/src/assets/cards/${id}/back.svg"></div>`;
+      const check = () => {
+        if (winner !== slot) expect(slotHtml('Toi', 1)).toBe(back('sci-fi'));
+        if (winner !== other) expect(slotHtml('Ton adversaire', 1)).toBe(back('martial-arts'));
+        return board().outerHTML;
+      };
+      const next = sides({ ...PLAYING, rounds }, slot, ...themes);
+      update(next, mine);
+      const live = check();
+      cleanup();
+      show(next, mine);
+      expect(check()).toBe(live);
+    },
+  );
+
+  test.each(['Toi', 'Ton adversaire'] as const)(
+    '« Pouvoir annulé » se voit sur la bonne carte, et sur elle seule : %s',
+    (name) => {
+      const isMine = name === 'Toi';
+      const game = reveal(
+        slot,
+        { card: 'BOOST', isPowerCancelled: isMine },
+        { card: 'BOOST', isPowerCancelled: !isMine },
+        { winner: 'DRAW', reason: 'TIE', points: 0 },
+      );
+      show(game, mine);
+      const notes = (line: typeof name) =>
+        [...row(line).querySelectorAll('.card-note')].map((note) => note.textContent);
+      expect(notes(name)).toEqual(['Pouvoir annulé']);
+      expect(notes(isMine ? 'Ton adversaire' : 'Toi')).toEqual([]);
+    },
+  );
+
+  test('le +2 privé ne change rien au plateau', () => {
+    const views: [GameView, Partial<PrivateView>][] = [
+      [sides(PLAYING, slot, TO_PLAY, TO_PLAY), {}],
+      [sides(PLAYING, slot, TO_PLAY, POSED), { opponentCard: 'DOUBLE' }],
+      [sides(PLAYING, slot, POSED, TO_PLAY), {}],
+      [sides(PLAYING, slot, POSED, TO_PLAY), { playedCard: 'DOUBLE' }],
+      [REVEALING, {}],
+    ];
+    for (const [game, fields] of views) {
+      const [without2, with2] = [false, true].map((hasBoost) => {
+        show(game, { ...mine, ...fields, hasBoost });
+        const html = board().outerHTML;
+        cleanup();
+        return html;
+      });
+      expect(with2).toBe(without2);
+    }
+  });
 
   test('la vue publique arrive avant la vue privée : jamais de carte nommée à tort', () => {
     const { update } = show(sides(PLAYING, slot, TO_PLAY, WAITS), mine);
@@ -593,6 +762,91 @@ describe.each(SLOTS)('main, %s', (slot) => {
     button('7 Chevalier').blur();
     update(posed, { ...mine, hand: without('BOOST', 'BEATER') });
     expect(document.activeElement).toBe(document.body);
+  });
+});
+
+describe('chargement des dessins', () => {
+  const requested: string[] = [];
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    requested.length = 0;
+  });
+
+  /** Adresses demandées au début de la partie, avant l'affichage de la main. */
+  function loadedBy(game: GameView, mine: PrivateView): string[] {
+    requested.length = 0;
+    vi.stubGlobal(
+      'Image',
+      class {
+        set src(url: string) {
+          expect(document.querySelector('.game')).toBeNull();
+          requested.push(url);
+        }
+      },
+    );
+    show(game, mine);
+    cleanup();
+    return [...requested];
+  }
+
+  test('même liste et même ordre, quelles que soient les cartes et la place', () => {
+    const hands = [CARDS, [], without('BOOST'), ['BEATER', 'REMOVAL']] as Card[][];
+    const lists = SLOTS.flatMap((slot) => {
+      const base = privateView(slot);
+      // Une même partie, vue par chaque place : l'univers suit PLAYER_1 et PLAYER_2.
+      const at = (view: GameView) => withPlayers(view, { theme: 2 }, { theme: 1 });
+      const posed = at(sides(PLAYING, slot, TO_PLAY, POSED));
+      const seen = at(sides(PLAYING, slot, POSED, TO_PLAY));
+      return [
+        ...hands.map((hand) => loadedBy(at(PLAYING), { ...base, hand: [...hand] })),
+        ...CARDS.map((opponentCard) => loadedBy(posed, { ...base, opponentCard })),
+        ...CARDS.map((playedCard) => loadedBy(seen, { ...base, playedCard })),
+        loadedBy(at(PLAYING), { ...base, hasBoost: true }),
+        // Retours en jeu.
+        loadedBy(at({ ...PLAYING, rounds: [won(slot, 'BOOST'), BOTH_HIDDEN] }), base),
+        loadedBy(at(REVEALING), base),
+      ];
+    });
+    expect(lists[0]).toHaveLength(18);
+    expect(new Set(lists[0]).size).toBe(18);
+    for (const list of lists) expect(list).toEqual(lists[0]);
+  });
+
+  test('une seule fois par partie, même quand elle avance', () => {
+    vi.stubGlobal(
+      'Image',
+      class {
+        set src(url: string) {
+          requested.push(url);
+        }
+      },
+    );
+    const { update } = show(PLAYING, privateView());
+    expect(requested).toHaveLength(9);
+    update({ ...PLAYING, secondsLeft: 31 }, privateView());
+    update(REVEALING, privateView());
+    update(FINISHED, privateView());
+    expect(requested).toHaveLength(9);
+  });
+
+  test('les dessins chargés restent en mémoire tant que la partie est affichée', async () => {
+    const images: WeakRef<object>[] = [];
+    class TrackedImage {
+      src = '';
+      constructor() {
+        images.push(new WeakRef(this));
+      }
+    }
+    vi.stubGlobal('Image', TrackedImage);
+    const { update } = show(PLAYING, privateView());
+    update(REVEALING, privateView());
+    // Témoin : une image que personne ne garde doit disparaître, sinon ce test ne prouverait rien.
+    new Image();
+    await collectGarbage();
+    expect(images.map((image) => image.deref() !== undefined)).toEqual([
+      ...Array<boolean>(9).fill(true),
+      false,
+    ]);
   });
 });
 

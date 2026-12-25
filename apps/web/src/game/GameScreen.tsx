@@ -7,6 +7,7 @@ import {
   type RevealedRound,
 } from '@slayers-remains/shared';
 import { type FocusEvent, useLayoutEffect, useRef, useState } from 'react';
+import { preloadImages } from '../theme/images';
 import { type Theme, themeByNumber } from '../theme/themes';
 import { Board } from './Board';
 import { describeCard } from './CardView';
@@ -24,12 +25,14 @@ interface Props {
   onPlay: (card: Card) => void;
 }
 
-/** Partie en cours ou terminée. Ne retient que la sélection et l'envoi en cours. */
+/** Partie en cours ou terminée. Ne retient que la sélection, l'envoi en cours et les dessins chargés. */
 export function GameScreen({ game, mine, isOnline, onPlay }: Props) {
   const me = game.players[mine.slot];
   const theme = themeByNumber(me.theme);
   const opponentTheme = themeByNumber(game.players[opponentOf(mine.slot)].theme);
 
+  // Pendant le premier rendu, donc avant que la main ne demande ses propres dessins.
+  useState(() => preloadImages([theme, opponentTheme]));
   const [selection, setSelection] = useState<Card | null>(null);
   /** Manche dont la carte est partie. Bloque la pose, sans retenir quelle carte. */
   const [sentRound, setSentRound] = useState<number | null>(null);

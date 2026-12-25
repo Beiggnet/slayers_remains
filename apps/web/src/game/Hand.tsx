@@ -1,6 +1,7 @@
 import { type Card, CARD_VALUES } from '@slayers-remains/shared';
 import { useId } from 'react';
 import { cardName, powerText } from '../theme/cards';
+import { cardImage } from '../theme/images';
 import type { Theme } from '../theme/themes';
 
 interface Props {
@@ -49,8 +50,11 @@ export function Hand({
           <li key={card}>
             {/* Un second appui garde la carte choisie : un double clic ne doit pas l'annuler. */}
             <button type="button" aria-pressed={card === selected} onClick={() => onSelect(card)}>
+              <img className="card-art" src={cardImage(card, theme)} alt="" />
               <span className="card-value">{CARD_VALUES[card]}</span>{' '}
-              <span className="card-name">{cardName(card, theme)}</span>
+              <span className="card-caption">
+                <span className="card-name">{cardName(card, theme)}</span>
+              </span>
             </button>
           </li>
         ))}

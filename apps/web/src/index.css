@@ -305,12 +305,32 @@ input[aria-invalid='true'] {
 .board {
   display: grid;
   gap: 0.35rem;
+  /* Sur téléphone, les décors vont presque jusqu'aux bords : les cartes y gagnent en taille. */
+  margin: 0 -0.75rem;
 }
 
 .side {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+  padding: 0.35rem;
+}
+
+/* Aucun texte dessus : le nom, le score et les cartes ont chacun leur fond sombre. */
+.scenery {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 62%;
+}
+
+.mine .scenery {
+  object-position: 50% 30%;
 }
 
 .side.mine {
@@ -319,14 +339,37 @@ input[aria-invalid='true'] {
 
 .player {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 1rem;
   margin: 0;
+  padding: 0.15rem 0.5rem;
+  background: var(--panel);
 }
 
 .score {
+  display: flex;
   flex-shrink: 0;
+  gap: 0.6rem;
   font-weight: 700;
+}
+
+.pips {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.pip {
+  width: 0.55rem;
+  height: 0.55rem;
+  border: 2px solid var(--line);
+  transform: rotate(45deg);
+}
+
+.pip.won {
+  border: 2px solid var(--accent);
+  background: var(--accent);
 }
 
 .slots,
@@ -346,9 +389,12 @@ input[aria-invalid='true'] {
   align-items: flex-start;
 }
 
+/* Le liseré sombre sépare le bord de la carte du décor. */
 .slots li {
   flex: 1 1 0;
   min-width: 0;
+  padding: 2px;
+  background: var(--panel);
 }
 
 /* La manche en cours est agrandie. */
@@ -373,16 +419,50 @@ input[aria-invalid='true'] {
   border: 1px dashed var(--line);
 }
 
-/* Aucun texte visible sur un dos. */
+/* Aucun texte visible sur un dos. Le dégradé reste si le dessin ne se charge pas. */
 .card-back {
   border: 2px solid var(--line);
   background: radial-gradient(closest-side, var(--line), var(--panel));
 }
 
+.card-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* La valeur et le nom sont par-dessus le dessin, chacun sur son fond sombre. */
 .card-value {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 0.1rem 0.35rem 0.15rem;
+  background: var(--panel);
   color: var(--accent);
   font-size: 1.25rem;
   font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Le calcul du bonus, « 6 + 2 = 8 », tient sur une ligne même à 320 px. */
+.card-value.boosted {
+  padding-inline: 0.25rem;
+  font-size: 0.9rem;
+}
+
+.card-caption {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.15rem 0;
+  background: var(--panel);
 }
 
 .card-name,
@@ -397,12 +477,16 @@ input[aria-invalid='true'] {
 }
 
 /* Trop étroit pour un nom : le lecteur d'écran, lui, le lit toujours. */
-.slots .card-name {
+.slots li:not(.current) .card-value {
+  font-size: 0.9rem;
+}
+
+.slots .card-caption {
   display: none;
 }
 
-.slots .current .card-name {
-  display: block;
+.slots .current .card-caption {
+  display: flex;
 }
 
 /* Le titre reste discret : la main doit tenir à l'écran d'un téléphone. */
@@ -452,6 +536,8 @@ main:has(.game) h1 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.25rem;
+  max-width: 26rem;
+  margin: 0 auto;
 }
 
 .hand-cards .card-name {
@@ -459,24 +545,39 @@ main:has(.game) h1 {
 }
 
 .hand-cards button {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  height: 100%;
-  min-height: 3.5rem;
-  padding: 0.25rem 0;
+  position: relative;
+  display: block;
+  aspect-ratio: 5 / 7;
+  padding: 0;
   line-height: 1.15;
 }
 
-/* Le soulignement distingue la carte choisie sans la couleur. */
+/* Le contour de focus passe devant les cartes voisines. */
+.hand-cards button:focus-visible {
+  z-index: 1;
+}
+
+/* Le cadre épais et le soulignement distinguent la carte choisie sans la couleur. */
 .hand-cards [aria-pressed='true'] {
+  border: 6px solid var(--accent);
+}
+
+.hand-cards [aria-pressed='true'] :is(.card-value, .card-caption) {
   background: var(--accent);
   color: var(--on-accent);
   text-decoration: underline;
 }
 
+/* Le cadre est plus épais de 4 px : sans ce décalage, le nom perdrait de la place. */
 .hand-cards [aria-pressed='true'] .card-value {
-  color: var(--on-accent);
+  top: -4px;
+  left: -4px;
+}
+
+.hand-cards [aria-pressed='true'] .card-caption {
+  right: -4px;
+  bottom: -4px;
+  left: -4px;
 }
 
 /* Place gardée : la page ne saute pas quand une carte est choisie. */
@@ -590,15 +691,29 @@ dd[data-status='error'] {
     margin: 0 auto;
   }
 
+  .card-value.boosted {
+    font-size: 1.25rem;
+  }
+
   .slots .current {
     flex-grow: 1.6;
   }
 
-  .slots .card-name {
-    display: block;
+  .slots .card-caption {
+    display: flex;
   }
 
-  .card-value {
+  .pips {
+    gap: 0.5rem;
+  }
+
+  .pip {
+    width: 0.75rem;
+    height: 0.75rem;
+  }
+
+  .card-value,
+  .slots li:not(.current) .card-value {
     font-size: 1.75rem;
   }
 
@@ -609,17 +724,32 @@ dd[data-status='error'] {
 
   .hand-cards {
     grid-template-columns: repeat(7, minmax(0, 1fr));
+    max-width: 40rem;
+  }
+}
+
+/* Cartes étroites, mais avec leur nom : le plus long doit tenir sur une ligne. */
+@media (44rem <= width < 76rem) {
+  .slots li:not(.current) .card-name,
+  .hand-cards .card-name {
+    font-size: 0.7rem;
+    letter-spacing: -0.04em;
   }
 }
 
 /* Plateau à gauche, message et main à droite : tout se voit sans défiler. */
-@media (width >= 60rem) {
+@media (width >= 64rem) {
+  main:has(.game) {
+    max-width: 70rem;
+    padding: 0.75rem 1rem;
+  }
+
   .game {
     display: grid;
-    grid-template-columns: 38rem minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) clamp(17rem, 31vw, 21.5rem);
     grid-template-rows: auto auto 1fr;
-    column-gap: 2rem;
-    margin-bottom: 1rem;
+    column-gap: 1.5rem;
+    margin-bottom: 0.75rem;
   }
 
   .game .timer {
@@ -630,6 +760,7 @@ dd[data-status='error'] {
     grid-row: 2 / span 2;
     align-content: start;
     width: 100%;
+    max-width: none;
   }
 
   .game .message {
@@ -641,6 +772,11 @@ dd[data-status='error'] {
   .game .hand-area {
     grid-row: 3;
     grid-column: 2;
+    margin-bottom: 0;
+  }
+
+  .game .choice {
+    min-height: 9.5rem;
   }
 
   .game .hand-cards {
