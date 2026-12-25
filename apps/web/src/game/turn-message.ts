@@ -1,10 +1,13 @@
 import type {
+  FinishedGameView,
   GameResult,
   GameView,
   PlayerSlot,
   PrivateView,
   RevealedRound,
 } from '@slayers-remains/shared';
+import { cardName } from '../theme/cards';
+import { themeByNumber } from '../theme/themes';
 import { opponentOf } from './slots';
 
 export interface TurnMessage {
@@ -12,13 +15,17 @@ export interface TurnMessage {
   lines: string[];
 }
 
-/** Traduit les vues du serveur en phrases. Ne nomme aucune carte et ne déduit aucun résultat. */
+/**
+ * Traduit les vues du serveur en phrases, sans déduire aucun résultat. La seule carte nommée est
+ * REMOVAL quand elle a gagné la partie : elle reste visible sur le plateau.
+ */
 export function turnMessage(game: GameView, mine: PrivateView, isOnline: boolean): TurnMessage {
   const me = game.players[mine.slot];
   const opponent = game.players[opponentOf(mine.slot)];
 
   if (game.phase === 'FINISHED') {
-    return endMessage(game.result, mine.slot, `Score : ${me.score} à ${opponent.score}.`);
+    const { title, lines } = endMessage(game, mine.slot);
+    return { title, lines: [...lines, `Score : ${me.score} à ${opponent.score}.`] };
   }
   const isRevealing = game.phase === 'REVEALING';
   if (!isOnline) return offlineMessage(me.absenceSecondsLeft, isRevealing);
@@ -112,8 +119,55 @@ function reasonText(reason: RevealedRound['reason'], isMine: boolean): string {
   }
 }
 
-function endMessage({ winner }: GameResult, slot: PlayerSlot, score: string): TurnMessage {
-  if (winner === 'NONE') return { title: 'Partie annulée', lines: ['Personne ne perd.', score] };
-  if (winner === 'DRAW') return { title: 'Match nul', lines: [score] };
-  return { title: winner === slot ? 'Tu as gagné' : 'Tu as perdu', lines: [score] };
+function endMessage({ result, players }: FinishedGameView, slot: PlayerSlot): TurnMessage {
+  if (result.winner === 'NONE') {
+    return {
+      title: 'Partie annulée',
+      lines: [
+        result.reason === 'BOTH_ABSENT'
+          ? 'Vous avez été absents en même temps trop longtemps. Personne ne perd.'
+          : 'Un joueur est parti dès le début. Personne ne perd.',
+      ],
+    };
+  }
+  if (result.winner === 'DRAW') {
+    return {
+      title: 'Match nul',
+      lines: ['Toutes les cartes sont jouées et vos scores sont égaux.'],
+    };
+  }
+  const isMine = result.winner === slot;
+  // La carte porte son nom dans l'univers du gagnant, comme sur le plateau.
+  const removalName = cardName('REMOVAL', themeByNumber(players[result.winner].theme));
+  return {
+    title: isMine ? 'Tu as gagné' : 'Tu as perdu',
+    lines: [endReasonText(result.reason, isMine, removalName)],
+  };
+}
+
+type WinReason = Extract<GameResult, { winner: PlayerSlot }>['reason'];
+
+/** Ne nomme jamais la carte perdante : elle est recachée. */
+function endReasonText(reason: WinReason, isMine: boolean, removalName: string): string {
+  switch (reason) {
+    case 'REMOVAL':
+      // Espaces insécables : les guillemets restent avec le nom.
+      return isMine
+        ? `Ta carte «\u00A0${removalName}\u00A0» remporte toute la partie.`
+        : `La carte «\u00A0${removalName}\u00A0» de ton adversaire remporte toute la partie.`;
+    case 'SCORE':
+      return isMine
+        ? 'Tu as atteint les 4 points nécessaires.'
+        : 'Ton adversaire a atteint les 4 points nécessaires.';
+    case 'NO_CARDS_LEFT':
+      return isMine
+        ? 'Toutes les cartes sont jouées. Tu as le plus haut score.'
+        : 'Toutes les cartes sont jouées. Ton adversaire a le plus haut score.';
+    case 'DISCONNECTION':
+      return isMine
+        ? "Ton adversaire a épuisé ses 75 secondes d'absence."
+        : "Tu as épuisé tes 75 secondes d'absence.";
+    case 'FORFEIT':
+      return isMine ? 'Ton adversaire a quitté la partie.' : 'Tu as quitté la partie.';
+  }
 }

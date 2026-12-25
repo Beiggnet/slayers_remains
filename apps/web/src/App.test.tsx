@@ -64,6 +64,14 @@ const field = () => screen.getByRole<HTMLInputElement>('textbox', { name: "Code 
 const nicknameField = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Pseudo' });
 const dialog = () => screen.queryByRole('dialog');
 
+/** Question et boutons exacts de la fenêtre ouverte. */
+function expectDialog(question: string, accept: string): void {
+  expect(screen.getByRole('dialog', { name: question })).toBeTruthy();
+  expect(dialog()?.querySelector('p')?.textContent).toBe(question);
+  const buttons = [...(dialog()?.querySelectorAll('button') ?? [])];
+  expect(buttons.map((element) => element.textContent)).toEqual([accept, 'Rester']);
+}
+
 const fail = (failure: ConnectFailure) => act(() => connector.last.fail(failure));
 const close = (reason: CloseReason) => act(() => connector.last.close(reason));
 const receive = (game: GameView) => act(() => connector.last.events.onGame(game));
@@ -549,6 +557,17 @@ describe('univers', () => {
     },
   );
 
+  test("« Reprendre la partie » prend aussi l'univers de la place", () => {
+    localStorage.setItem('slayers-remains:theme', 'martial-arts');
+    storage.saveBrowser(SAVED);
+    session = createGameSession(connector, storage);
+    show();
+    expect(shownTheme()).toBe('martial-arts');
+    click('Reprendre la partie');
+    expect(heading().textContent).toBe('Retour dans ta partie…');
+    expect(shownTheme()).toBe('western');
+  });
+
   test('choisir vite, puis créer aussitôt : aucun clic perdu', () => {
     show();
     const mouseClick = (element: Element) => fireEvent.click(element, { detail: 1 });
@@ -619,12 +638,12 @@ describe('double clic', () => {
 
   test('dans la fenêtre : ni défaite immédiate, ni autre partie créée ensuite', async () => {
     await enter(PLAYING);
-    pressTwice('Quitter la partie', 'Quitter et perdre', 80);
+    pressTwice('Quitter la partie', 'Quitter quand même', 80);
     expect(dialog()).not.toBeNull();
     expect(connector.last.leave).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(1000);
-    pressTwice('Quitter et perdre', 'Créer une partie', 80);
+    pressTwice('Quitter quand même', 'Créer une partie', 80);
     expect(connector.last.leave).toHaveBeenCalledOnce();
     expect(heading().textContent).toBe('Slayers Remains');
     expect(connector.attempts).toHaveLength(1);
@@ -696,8 +715,9 @@ describe('connexion en cours', () => {
     session.resumeTab();
     show();
     click('Quitter la partie');
-    expect(dialog()?.textContent).toContain(
-      'Quitter la partie ? Si elle a commencé, tu la perdras.',
+    expectDialog(
+      'Quitter la partie ? Tu ne pourras plus y revenir. Si elle a commencé, tu la perdras.',
+      'Quitter la partie',
     );
     expect(session.getState().status).toBe('CONNECTING');
     fireEvent.click(screen.getAllByRole('button', { name: 'Quitter la partie' })[1] as Element);
@@ -819,13 +839,109 @@ describe('confirmation du départ', () => {
     expect(heading().textContent).toBe('Slayers Remains');
   });
 
-  test('quitter une partie commencée la fait perdre', async () => {
-    await enter(PLAYING);
-    click('Quitter la partie');
-    expect(dialog()?.textContent).toContain('Quitter la partie ? Tu perdras immédiatement.');
-    expect(connector.last.leave).not.toHaveBeenCalled();
-    click('Quitter et perdre');
-    expect(connector.last.leave).toHaveBeenCalledOnce();
+  const HIDDEN = { PLAYER_1: 'HIDDEN', PLAYER_2: 'HIDDEN' } as const;
+  const ROUND_2: GameView = { ...PLAYING, rounds: [HIDDEN] };
+  const ROUND_7: GameView = { ...PLAYING, rounds: Array<typeof HIDDEN>(6).fill(HIDDEN) };
+  const REVEAL_1: GameView = { ...REVEALING, rounds: [] };
+  const IN_GAME: [string, GameView, string, string][] = [
+    [
+      'pose, manche 1',
+      PLAYING,
+      'Quitter la partie ? Tu perdras immédiatement, sauf si elle a commencé il y a moins de 3 secondes.',
+      'Quitter quand même',
+    ],
+    [
+      'pose, manche 2',
+      ROUND_2,
+      'Quitter la partie ? Tu perdras immédiatement.',
+      'Quitter et perdre',
+    ],
+    [
+      'pose, manche 7',
+      ROUND_7,
+      'Quitter la partie ? Tu perdras immédiatement.',
+      'Quitter et perdre',
+    ],
+    [
+      'révélation, manche 1',
+      REVEAL_1,
+      "Quitter la partie ? Si elle n'est pas déjà décidée, tu perdras immédiatement.",
+      'Quitter quand même',
+    ],
+    [
+      'révélation, manche 2',
+      REVEALING,
+      "Quitter la partie ? Si elle n'est pas déjà décidée, tu perdras immédiatement.",
+      'Quitter quand même',
+    ],
+  ];
+  const OFFLINE =
+    "Quitter la partie ? Tu ne pourras plus y revenir. Ton adversaire ne sera pas prévenu tout de suite. Si elle n'est pas déjà terminée, tu la perdras quand ton temps d'absence sera épuisé.";
+
+  describe.each<PlayerSlot>(['PLAYER_1', 'PLAYER_2'])('en jeu, %s', (slot) => {
+    test.each(IN_GAME)('en ligne : %s', async (_case, game, question, accept) => {
+      await enter(game, slot);
+      click('Quitter la partie');
+      expectDialog(question, accept);
+      expect(connector.last.leave).not.toHaveBeenCalled();
+      click(accept);
+      expect(connector.last.leave).toHaveBeenCalledOnce();
+      expect(heading().textContent).toBe('Slayers Remains');
+    });
+
+    test.each(IN_GAME)(
+      'la fenêtre se ferme à la perte, puis au retour de la connexion : %s',
+      async (_case, game, question, accept) => {
+        await enter(game, slot);
+        click('Quitter la partie');
+        close('LOST');
+        expect(dialog()).toBeNull();
+
+        click('Quitter la partie');
+        expectDialog(OFFLINE, 'Quitter quand même');
+        await act(() => connector.last.enter(game, slot));
+        expect(dialog()).toBeNull();
+
+        click('Quitter la partie');
+        expectDialog(question, accept);
+      },
+    );
+
+    test('hors ligne, quitter ramène à l’accueil sans nouvel essai', async () => {
+      await enter(PLAYING, slot);
+      close('LOST');
+      click('Quitter la partie');
+      click('Quitter quand même');
+      expect(heading().textContent).toBe('Slayers Remains');
+      const { length } = connector.attempts;
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(connector.attempts).toHaveLength(length);
+    });
+  });
+
+  test('créateur en attente : la fenêtre suit la connexion', async () => {
+    await enter();
+    click('Fermer la partie');
+    close('LOST');
+    expect(dialog()).toBeNull();
+
+    click('Fermer la partie');
+    expectDialog(
+      'Quitter la partie ? Tu ne pourras plus y revenir, mais le code peut encore marcher pendant 6 minutes.',
+      'Quitter quand même',
+    );
+    await act(() => connector.last.enter());
+    expect(dialog()).toBeNull();
+
+    click('Fermer la partie');
+    expectDialog('Fermer la partie ? Le code ne marchera plus.', 'Fermer la partie');
+  });
+
+  test("hors ligne, l'invité en attente part toujours sans confirmation", async () => {
+    await enter(WAITING, 'PLAYER_2');
+    close('LOST');
+    click('Quitter');
+    expect(heading().textContent).toBe('Slayers Remains');
   });
 
   test('la fenêtre se ferme si la partie commence', async () => {
@@ -844,7 +960,25 @@ describe('confirmation du départ', () => {
     click('Quitter la partie');
     receive({ ...PLAYING, secondsLeft: 31 });
     expect(dialog()).not.toBeNull();
-    receive(REVEALING);
+    receive(REVEAL_1);
+    expect(dialog()).toBeNull();
+
+    click('Quitter la partie');
+    receive({ ...REVEAL_1, secondsLeft: 3 });
+    expect(dialog()).not.toBeNull();
+    receive(ROUND_2);
+    expect(dialog()).toBeNull();
+
+    click('Quitter la partie');
+    receive(FINISHED);
+    expect(dialog()).toBeNull();
+    expect(connector.last.leave).not.toHaveBeenCalled();
+  });
+
+  test('elle se ferme aussi si la manche 2 arrive sans révélation reçue', async () => {
+    await enter(PLAYING);
+    click('Quitter la partie');
+    receive(ROUND_2);
     expect(dialog()).toBeNull();
   });
 });
@@ -914,6 +1048,42 @@ describe('partie commencée', () => {
       await act(() => vi.advanceTimersByTimeAsync(60_000));
       expect(document.body.innerHTML).toBe(html);
       expect(connector.attempts).toHaveLength(1);
+      click("Retour à l'accueil");
+      expect(heading().textContent).toBe('Slayers Remains');
+      expect(screen.queryByRole('alert')).toBeNull();
+    },
+  );
+
+  test.each<PlayerSlot>(['PLAYER_1', 'PLAYER_2'])(
+    'gagnée par REMOVAL : ni carte perdante, ni changement après une coupure : %s',
+    async (slot) => {
+      const themes = [{ theme: 1 }, { theme: 3 }] as const;
+      await enter(withPlayers(PLAYING, ...themes), slot);
+      const cards = {
+        PLAYER_1: { card: 'REMOVAL', finalValue: 1, isPowerCancelled: false },
+        PLAYER_2: { card: 'BEATER', finalValue: 7, isPowerCancelled: false },
+      } as const;
+      const outcome = { winner: 'PLAYER_1', reason: 'REMOVAL', points: 0 } as const;
+      const revealed = { ...REVEALING, rounds: [], revealedRound: { ...cards, ...outcome } };
+      receive(withPlayers(revealed, ...themes));
+      expect(document.body.innerHTML).toContain('Sumo');
+
+      const end: GameView = {
+        ...FINISHED,
+        phase: 'FINISHED',
+        revealedRound: undefined,
+        rounds: [{ PLAYER_1: 'REMOVAL', PLAYER_2: 'HIDDEN' }],
+        result: { winner: 'PLAYER_1', reason: 'REMOVAL' },
+      };
+      receive(withPlayers(end, ...themes));
+      const html = () => document.documentElement.outerHTML;
+      const shown = html();
+      expect(document.body.textContent).toContain('«\u00A0Virus\u00A0»');
+      expect(shown).not.toMatch(/Chevalier|Cyborg|Maire|Sumo|BEATER|valeur 7/i);
+
+      close('LOST');
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(html()).toBe(shown);
       click("Retour à l'accueil");
       expect(heading().textContent).toBe('Slayers Remains');
       expect(screen.queryByRole('alert')).toBeNull();

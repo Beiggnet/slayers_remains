@@ -355,26 +355,61 @@ describe.each(SLOTS)('messages, %s', (slot) => {
     expect(messageLines()).toEqual(online);
   });
 
-  test.each<[GameResult['winner'] | 'me' | 'opponent', string[]]>([
-    ['me', ['Tu as gagné', 'Score : 4 à 2.']],
-    ['opponent', ['Tu as perdu', 'Score : 4 à 2.']],
-    ['DRAW', ['Match nul', 'Score : 4 à 2.']],
-  ])('fin : %s', (who, expected) => {
-    const winner = who === 'me' ? slot : opponentOf(slot);
-    const result: GameResult =
-      who === 'DRAW' ? { winner: 'DRAW', reason: 'NO_CARDS_LEFT' } : { winner, reason: 'FORFEIT' };
-    const game = { ...FINISHED, result } as FinishedGameView;
-    show(sides(game, slot, { score: 4 }, { score: 2 }), mine);
-    expect(messageLines()).toEqual(expected);
+  type Outcome = 'gagnée' | 'perdue' | 'nulle' | 'annulée';
+  test.each<[Outcome, GameResult['reason'], string, string]>([
+    ['gagnée', 'SCORE', 'Tu as gagné', 'Tu as atteint les 4 points nécessaires.'],
+    ['perdue', 'SCORE', 'Tu as perdu', 'Ton adversaire a atteint les 4 points nécessaires.'],
+    [
+      ...(['gagnée', 'NO_CARDS_LEFT', 'Tu as gagné'] as const),
+      'Toutes les cartes sont jouées. Tu as le plus haut score.',
+    ],
+    [
+      ...(['perdue', 'NO_CARDS_LEFT', 'Tu as perdu'] as const),
+      'Toutes les cartes sont jouées. Ton adversaire a le plus haut score.',
+    ],
+    [
+      ...(['gagnée', 'DISCONNECTION', 'Tu as gagné'] as const),
+      "Ton adversaire a épuisé ses 75 secondes d'absence.",
+    ],
+    [
+      ...(['perdue', 'DISCONNECTION', 'Tu as perdu'] as const),
+      "Tu as épuisé tes 75 secondes d'absence.",
+    ],
+    ['gagnée', 'FORFEIT', 'Tu as gagné', 'Ton adversaire a quitté la partie.'],
+    ['perdue', 'FORFEIT', 'Tu as perdu', 'Tu as quitté la partie.'],
+    ['gagnée', 'REMOVAL', 'Tu as gagné', 'Ta carte «\u00A0Virus\u00A0» remporte toute la partie.'],
+    [
+      ...(['perdue', 'REMOVAL', 'Tu as perdu'] as const),
+      'La carte «\u00A0Scorpion\u00A0» de ton adversaire remporte toute la partie.',
+    ],
+    [
+      ...(['nulle', 'NO_CARDS_LEFT', 'Match nul'] as const),
+      'Toutes les cartes sont jouées et vos scores sont égaux.',
+    ],
+    [
+      ...(['annulée', 'BOTH_ABSENT', 'Partie annulée'] as const),
+      'Vous avez été absents en même temps trop longtemps. Personne ne perd.',
+    ],
+    [
+      ...(['annulée', 'EARLY_LEAVE', 'Partie annulée'] as const),
+      'Un joueur est parti dès le début. Personne ne perd.',
+    ],
+  ])('fin : partie %s, %s', (outcome, reason, title, text) => {
+    const winner = {
+      gagnée: slot,
+      perdue: opponentOf(slot),
+      nulle: 'DRAW',
+      annulée: 'NONE',
+    }[outcome];
+    const game = { ...FINISHED, result: { winner, reason } } as FinishedGameView;
+    // Le score ne correspond pas toujours au résultat : le front ne doit croire que le serveur.
+    show(sides(game, slot, { theme: 1, score: 3 }, { theme: 2, score: 2 }), mine);
+    expect(messageLines()).toEqual([title, text, 'Score : 3 à 2.']);
+    expect(message().getAttribute('role')).toBe('status');
+    expect(slotTexts('Toi')).toHaveLength(7);
+    expect(slotTexts('Ton adversaire')).toHaveLength(7);
     expect(handNames()).toEqual([]);
     expect(poseButton()).toBeNull();
-  });
-
-  test.each(['BOTH_ABSENT', 'EARLY_LEAVE'] as const)('partie annulée : %s', (reason) => {
-    const game = { ...FINISHED, result: { winner: 'NONE', reason } } as FinishedGameView;
-    show(game, mine);
-    expect(messageLines()).toEqual(['Partie annulée', 'Personne ne perd.', 'Score : 0 à 0.']);
-    expect(handNames()).toEqual([]);
   });
 });
 
@@ -744,6 +779,93 @@ describe.each(SLOTS)('page entière, sans aucune trace des cartes jouées, %s', 
     expect(hand).not.toBeNull();
     hand?.remove();
     expectNoCard(page.outerHTML);
+  });
+});
+
+describe.each(SLOTS)('page entière à la fin, %s', (slot) => {
+  const mine = privateView(slot);
+  const other = opponentOf(slot);
+  const page = () => document.documentElement.outerHTML;
+  const wordsIn = (html: string) => new Set(CARD_WORDS.filter((word) => html.includes(word)));
+
+  const REMOVAL_NAMES = ['Flèche', 'Virus', 'Scorpion', 'Capoeira'];
+  const DUELS = [0, 1, 2, 3].flatMap((me) =>
+    [0, 1, 2, 3].filter((opponent) => opponent !== me).map((opponent) => [me, opponent] as const),
+  );
+
+  describe.each(['gagnée', 'perdue'])('REMOVAL, partie %s', (outcome) => {
+    const isMine = outcome === 'gagnée';
+    const winner = isMine ? slot : other;
+
+    test.each(DUELS)('univers %i contre %i : la carte perdante a disparu', (me, opponent) => {
+      const themes = [{ theme: me }, { theme: opponent }] as const;
+      const removal = { card: 'REMOVAL' } as const;
+      // Avec le bonus : ni 7 ni 9 ne doivent rester.
+      const beater = { card: 'BEATER', finalValue: 9 } as const;
+      const revealed = reveal(slot, isMine ? removal : beater, isMine ? beater : removal, {
+        winner,
+        reason: 'REMOVAL',
+        points: 0,
+      });
+      const { update } = show(sides(revealed, slot, ...themes), mine);
+      // Témoin : la recherche trouve bien la carte tant qu'elle est révélée.
+      expect(page()).toMatch(/Chevalier|Cyborg|Maire|Sumo/);
+      expect(page()).toContain('BEATER');
+
+      const result = { winner, reason: 'REMOVAL' } as const;
+      const finished = { ...FINISHED, rounds: [won(winner, 'REMOVAL')], result } as GameView;
+      const end = sides(finished, slot, ...themes);
+      update(end, mine);
+      const name = REMOVAL_NAMES[isMine ? me : opponent];
+      expect(messageLines()[1]).toBe(
+        isMine
+          ? `Ta carte «\u00A0${name}\u00A0» remporte toute la partie.`
+          : `La carte «\u00A0${name}\u00A0» de ton adversaire remporte toute la partie.`,
+      );
+      expect(page()).not.toMatch(/Chevalier|Cyborg|Maire|Sumo|BEATER/i);
+      expect(wordsIn(page())).toEqual(new Set(['REMOVAL', name]));
+      expect(slotText(isMine ? 'Ton adversaire' : 'Toi', 1)).toBe('Manche 1 : carte face cachée');
+
+      // Les emplacements vides portent le numéro de leur manche, jusqu'à 7.
+      const copy = document.documentElement.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll('.card-empty').forEach((empty) => empty.remove());
+      expect(copy.outerHTML).not.toMatch(/[79]/);
+
+      // Un retour en jeu montre la même page.
+      const live = document.body.innerHTML;
+      cleanup();
+      show(end, mine);
+      expect(document.body.innerHTML).toBe(live);
+    });
+  });
+
+  test.each<GameResult>([
+    ...(['REMOVAL', 'SCORE', 'NO_CARDS_LEFT', 'DISCONNECTION', 'FORFEIT'] as const).flatMap(
+      (reason) => SLOTS.map((winner) => ({ winner, reason })),
+    ),
+    { winner: 'DRAW', reason: 'NO_CARDS_LEFT' },
+    { winner: 'NONE', reason: 'BOTH_ABSENT' },
+    { winner: 'NONE', reason: 'EARLY_LEAVE' },
+  ])('$winner, $reason : seules les cartes gagnantes se lisent', (result) => {
+    const themes = [{ theme: 0 }, { theme: 3 }] as const;
+    // La dernière manche oppose deux cartes qui seront toutes deux recachées.
+    const revealed = reveal(
+      slot,
+      { card: 'DOUBLE' },
+      { card: 'DOUBLE' },
+      { winner: 'DRAW', reason: 'TIE', points: 0 },
+    );
+    const rounds = [won(slot, 'BOOST'), won(other, 'CANCEL')];
+    const { update } = show(sides({ ...revealed, rounds }, slot, ...themes), mine);
+    expect(page()).toContain('Prince');
+    expect(page()).toContain("Tir à l'arc");
+
+    const end = { ...FINISHED, rounds: [...rounds, BOTH_HIDDEN], result } as GameView;
+    update(sides(end, slot, ...themes), mine);
+    const visible = ['BOOST', 'Forgeron', 'CANCEL', 'Lutte'];
+    // Le message nomme la carte qui a gagné la partie, et elle seule.
+    if (result.reason === 'REMOVAL') visible.push(result.winner === slot ? 'Flèche' : 'Capoeira');
+    expect(wordsIn(page())).toEqual(new Set(visible));
   });
 });
 
