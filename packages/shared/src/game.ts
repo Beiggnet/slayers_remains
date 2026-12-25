@@ -147,4 +147,6 @@ export interface PrivateView {
   opponentCard: Card | null;
   /** Vrai seulement pendant qu'il choisit sa carte et que celle-ci recevra le +2. */
   hasBoost: boolean;
+  /** Vrai si le minuteur a posé sa carte de la manche en cours, jusqu'à la fin de la révélation. */
+  isCardRandom: boolean;
 }

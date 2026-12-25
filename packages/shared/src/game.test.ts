@@ -7,6 +7,7 @@ import type {
   PendingGameView,
   PlayerSlot,
   PlayerView,
+  PrivateView,
   RevealedRound,
   RevealingGameView,
   SettledRound,
@@ -70,6 +71,14 @@ test("la vue partagée d'un joueur refuse les champs secrets du moteur", () => {
   expectTypeOf<WithBoost>().not.toExtend<PlayerView>();
   expectTypeOf<WithHand>().not.toExtend<PlayerView>();
   expectTypeOf<WithReveal>().not.toExtend<PlayerView>();
+});
+
+test("une carte tirée au hasard n'est signalée que dans la vue privée", () => {
+  expectTypeOf<PrivateView>().toHaveProperty('isCardRandom').toEqualTypeOf<boolean>();
+  expectTypeOf<PlayerView>().not.toHaveProperty('isCardRandom');
+  expectTypeOf<PendingGameView>().not.toHaveProperty('isCardRandom');
+  expectTypeOf<RevealingGameView>().not.toHaveProperty('isCardRandom');
+  expectTypeOf<FinishedGameView>().not.toHaveProperty('isCardRandom');
 });
 
 test("une partie annulée n'a ni gagnant ni match nul", () => {

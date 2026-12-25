@@ -49,6 +49,8 @@ export class Match {
   private stage: Stage = { phase: 'WAITING' };
   /** Cartes de la manche en cours, gardées jusqu'à la fin de la révélation. */
   private playedCards: Record<PlayerSlot, Card | null> = { PLAYER_1: null, PLAYER_2: null };
+  /** Joueurs dont la carte de la manche en cours a été tirée au hasard. À ne dire qu'à eux. */
+  private isCardRandom: Record<PlayerSlot, boolean> = { PLAYER_1: false, PLAYER_2: false };
   /** Temps restant pour poser une carte ou pour la révélation. */
   private timerMs = 0;
   /** Temps écoulé depuis le début, absences comprises. */
@@ -172,6 +174,7 @@ export class Match {
       opponentCard: this.cardShownToOpponent(opponentOf(slot)),
       // Le moteur prépare le bonus dès la révélation : il n'est montré que pendant le choix.
       hasBoost: this.mustPlay(slot) && hasBoost,
+      isCardRandom: this.isCardRandom[slot],
     };
   }
 
@@ -208,7 +211,10 @@ export class Match {
     } else {
       // Liste établie avant de poser : après un REVEAL, le second joueur garde ses 45 secondes.
       const lateSlots = SLOTS.filter((slot) => this.mustPlay(slot));
-      lateSlots.forEach((slot) => this.lockCard(slot, this.drawCard(slot)));
+      for (const slot of lateSlots) {
+        this.lockCard(slot, this.drawCard(slot));
+        this.isCardRandom[slot] = true;
+      }
     }
   }
 
@@ -240,6 +246,7 @@ export class Match {
 
   private startRound(): void {
     this.playedCards = { PLAYER_1: null, PLAYER_2: null };
+    this.isCardRandom = { PLAYER_1: false, PLAYER_2: false };
     this.stage = { phase: 'PLAYING' };
     this.timerMs = PLAY_MS;
   }
@@ -278,6 +285,7 @@ export class Match {
   /** Une carte posée mais pas révélée retourne dans la main de son joueur, sans être montrée. */
   private finish(result: GameResult): void {
     this.playedCards = { PLAYER_1: null, PLAYER_2: null };
+    this.isCardRandom = { PLAYER_1: false, PLAYER_2: false };
     this.stage = { phase: 'FINISHED', result };
     this.timerMs = 0;
   }

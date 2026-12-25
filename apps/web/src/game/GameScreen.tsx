@@ -3,6 +3,7 @@ import {
   CARDS,
   type GameView,
   type PlayerSlot,
+  type PlayerView,
   type PrivateView,
   type RevealedRound,
 } from '@slayers-remains/shared';
@@ -28,8 +29,9 @@ interface Props {
 /** Partie en cours ou terminée. Ne retient que la sélection, l'envoi en cours et les dessins chargés. */
 export function GameScreen({ game, mine, isOnline, onPlay }: Props) {
   const me = game.players[mine.slot];
+  const opponent = game.players[opponentOf(mine.slot)];
   const theme = themeByNumber(me.theme);
-  const opponentTheme = themeByNumber(game.players[opponentOf(mine.slot)].theme);
+  const opponentTheme = themeByNumber(opponent.theme);
 
   // Pendant le premier rendu, donc avant que la main ne demande ses propres dessins.
   useState(() => preloadImages([theme, opponentTheme]));
@@ -47,7 +49,7 @@ export function GameScreen({ game, mine, isOnline, onPlay }: Props) {
   }
 
   const { message, focusTracker } = useFocusFallback();
-  const { title, lines } = turnMessage(game, mine);
+  const { title, lines } = turnMessage(game, mine, isOnline);
   const selected = selection !== null && mine.hand.includes(selection) ? selection : null;
 
   function play(card: Card) {
@@ -58,14 +60,14 @@ export function GameScreen({ game, mine, isOnline, onPlay }: Props) {
 
   return (
     <div className="game">
-      <Timer game={game} />
+      <Timer game={game} opponent={opponent} isOnline={isOnline} />
       <Board game={game} mine={mine} />
       <div className="panel message" role="status" ref={message} tabIndex={-1}>
         <h2>{title}</h2>
         {lines.map((line) => (
           <p key={line}>{line}</p>
         ))}
-        {game.revealedRound && (
+        {isOnline && game.revealedRound && (
           <p className="visually-hidden">
             {describeRound(game.revealedRound, mine.slot, theme, opponentTheme)}
           </p>
@@ -91,18 +93,33 @@ export function GameScreen({ game, mine, isOnline, onPlay }: Props) {
   );
 }
 
+interface TimerProps {
+  game: GameView;
+  opponent: PlayerView;
+  isOnline: boolean;
+}
+
 /** Temps donné par le serveur, à titre indicatif. Les secondes ne sont pas lues à voix haute. */
-function Timer({ game }: { game: GameView }) {
+function Timer({ game, opponent, isOnline }: TimerProps) {
   if (game.phase === 'FINISHED') return null;
   const round = `Manche ${game.rounds.length + 1} sur ${CARDS.length}`;
-  const isUrgent = game.phase === 'PLAYING' && game.secondsLeft <= URGENT_SECONDS;
+  const isRunning = isOnline && opponent.isConnected;
+  const isUrgent = isRunning && game.phase === 'PLAYING' && game.secondsLeft <= URGENT_SECONDS;
+
+  function text(): string {
+    // Hors ligne, la dernière vue est figée : aucun décompte ne serait juste.
+    if (!isOnline) return round;
+    if (!opponent.isConnected) {
+      return `${round}, en pause. Ton adversaire a ${opponent.absenceSecondsLeft} s pour revenir.`;
+    }
+    return game.phase === 'REVEALING'
+      ? `${round}. Suite dans ${game.secondsLeft} s`
+      : `${round}, ${game.secondsLeft} s`;
+  }
+
   return (
     <>
-      <p className={isUrgent ? 'timer urgent' : 'timer'}>
-        {game.phase === 'REVEALING'
-          ? `${round}. Suite dans ${game.secondsLeft} s`
-          : `${round}, ${game.secondsLeft} s`}
-      </p>
+      <p className={isUrgent ? 'timer urgent' : 'timer'}>{text()}</p>
       <p role="status" className="visually-hidden">
         {isUrgent && 'Le temps est presque écoulé.'}
       </p>

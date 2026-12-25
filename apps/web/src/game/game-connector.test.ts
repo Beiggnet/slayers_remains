@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { Client, MatchMakeError } from '@colyseus/sdk';
+import { Client, MatchMakeError, Protocol, Room } from '@colyseus/sdk';
 import { GAME_ROOM, PLAY_CARD, PRIVATE_VIEW } from '@slayers-remains/shared';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { ConnectError, createGameConnector, type RoomEvents } from './game-connector';
@@ -16,6 +16,7 @@ function createFakeRoom() {
     roomId: 'K7M2QX',
     reconnection: { enabled: true },
     send: vi.fn(),
+    ping: vi.fn<(callback: (ms: number) => void) => void>(),
     leave: vi.fn(() => new Promise<number>(() => undefined)),
     onStateChange: vi.fn<(listener: (state: { toJSON(): unknown }) => void) => void>(),
     onMessage: vi.fn<(type: string, listener: (message: unknown) => void) => void>(),
@@ -106,6 +107,165 @@ test.each([
   await createGameConnector().create(OPTIONS, events, signal);
   room.onLeave.mock.calls[0]?.[0](code);
   expect(events.onClose).toHaveBeenCalledExactlyOnceWith(reason);
+});
+
+describe('contrôle de la connexion', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useFakeRoom('create');
+  });
+
+  const open = () => createGameConnector().create(OPTIONS, events, signal);
+  /** Le serveur répond au dernier contrôle. */
+  const answer = () => room.ping.mock.lastCall?.[0](20);
+  /** L'onglet gèle : l'heure avance, mais ni les minuteurs ni les réponses. */
+  const freeze = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+  test('toutes les 5 secondes, tant que le serveur répond', async () => {
+    await open();
+    vi.advanceTimersByTime(4999);
+    expect(room.ping).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    for (let count = 1; count <= 20; count++) {
+      expect(room.ping).toHaveBeenCalledTimes(count);
+      // Même une réponse lente compte, si elle arrive avant le contrôle suivant.
+      vi.advanceTimersByTime(4999);
+      answer();
+      vi.advanceTimersByTime(1);
+    }
+    expect(events.onClose).not.toHaveBeenCalled();
+    expect(room.leave).not.toHaveBeenCalled();
+  });
+
+  test('un silence signale une seule coupure, puis ferme sans départ volontaire', async () => {
+    await open();
+    events.onClose.mockImplementation(() => expect(room.leave).not.toHaveBeenCalled());
+    vi.advanceTimersByTime(9999);
+    expect(events.onClose).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(events.onClose).toHaveBeenCalledExactlyOnceWith('LOST');
+    expect(room.leave).toHaveBeenCalledExactlyOnceWith(false);
+    expect(room.ping).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test('une connexion déclarée perdue ne change plus rien, même si elle se réveille', async () => {
+    await open();
+    vi.advanceTimersByTime(10_000);
+    answer();
+    room.onStateChange.mock.calls[0]?.[0]({ toJSON: () => PLAYING });
+    room.onMessage.mock.calls[0]?.[1](privateView());
+    // La place a été reprise par la nouvelle connexion : ce n'est pas un autre onglet.
+    room.onLeave.mock.calls[0]?.[0](4100);
+    vi.advanceTimersByTime(60_000);
+    expect(events.onGame).not.toHaveBeenCalled();
+    expect(events.onPrivateView).not.toHaveBeenCalled();
+    expect(events.onClose).toHaveBeenCalledExactlyOnceWith('LOST');
+    expect(room.leave).toHaveBeenCalledOnce();
+  });
+
+  test.each([0, 5000])('plus aucun contrôle après le départ, %i ms après', async (ms) => {
+    const link = await open();
+    vi.advanceTimersByTime(ms);
+    link.leave();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    expect(room.leave).toHaveBeenCalledExactlyOnceWith();
+    expect(events.onClose).not.toHaveBeenCalled();
+  });
+
+  test.each([0, 5000])('plus aucun contrôle après la fermeture, %i ms après', async (ms) => {
+    await open();
+    vi.advanceTimersByTime(ms);
+    room.onLeave.mock.calls[0]?.[0](1006);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    expect(events.onClose).toHaveBeenCalledExactlyOnceWith('LOST');
+    expect(room.leave).not.toHaveBeenCalled();
+  });
+
+  test('un onglet qui gèle puis repart ne déclare aucune fausse coupure', async () => {
+    await open();
+    for (let count = 0; count < 5; count++) {
+      // Un contrôle part, puis l'onglet gèle avant de lire la réponse.
+      vi.advanceTimersByTime(5000);
+      freeze(60_000);
+      vi.advanceTimersByTime(5000);
+      answer();
+      vi.advanceTimersByTime(5000);
+      answer();
+    }
+    expect(events.onClose).not.toHaveBeenCalled();
+  });
+
+  test('après un gel, une connexion muette est déclarée perdue au contrôle suivant', async () => {
+    await open();
+    vi.advanceTimersByTime(5000);
+    freeze(60_000);
+    vi.advanceTimersByTime(5000);
+    expect(events.onClose).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(5000);
+    expect(events.onClose).toHaveBeenCalledExactlyOnceWith('LOST');
+  });
+
+  test.each([
+    [900, 1],
+    [1100, 0],
+  ])('seul un retard de plus d’une seconde laisse un délai : %i ms', async (ms, closed) => {
+    await open();
+    vi.advanceTimersByTime(5000);
+    freeze(ms);
+    vi.advanceTimersByTime(5000);
+    expect(events.onClose).toHaveBeenCalledTimes(closed);
+    vi.advanceTimersByTime(5000);
+    expect(events.onClose).toHaveBeenCalledExactlyOnceWith('LOST');
+  });
+
+  test('des contrôles toujours en retard finissent par voir la coupure', async () => {
+    await open();
+    for (let count = 0; count < 3; count++) {
+      freeze(55_000);
+      vi.advanceTimersByTime(5000);
+    }
+    expect(events.onClose).toHaveBeenCalledExactlyOnceWith('LOST');
+  });
+
+  /** Le vrai salon du SDK, sur une fausse connexion. */
+  async function openRealRoom() {
+    const connection = { isOpen: true, send: vi.fn<(data: Uint8Array) => void>(), close: vi.fn() };
+    const sent: number[][] = [];
+    connection.send.mockImplementation((data) => sent.push([...data]));
+    const realRoom = new Room(GAME_ROOM);
+    realRoom.connection = connection as never;
+    vi.spyOn(Client.prototype, 'create').mockResolvedValue(realRoom as never);
+    await createGameConnector().create(OPTIONS, events, signal);
+    const reply = () =>
+      realRoom['onMessageCallback']({
+        data: new Uint8Array([Protocol.PING]).buffer,
+      } as MessageEvent);
+    return { connection, sent, reply };
+  }
+
+  test('avec le vrai SDK : une réponse suffit, un silence ne quitte pas la partie', async () => {
+    const { connection, sent, reply } = await openRealRoom();
+    vi.advanceTimersByTime(5000);
+    reply();
+    vi.advanceTimersByTime(5000);
+    expect(events.onClose).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(5000);
+    expect(events.onClose).toHaveBeenCalledExactlyOnceWith('LOST');
+    expect(connection.close).toHaveBeenCalledExactlyOnceWith();
+    // Aucun message de départ : le serveur y verrait une défaite.
+    expect(sent).toEqual([[Protocol.PING], [Protocol.PING]]);
+  });
+
+  test('avec le vrai SDK : une connexion en train de se fermer est déclarée perdue', async () => {
+    const { connection, sent } = await openRealRoom();
+    connection.isOpen = false;
+    vi.advanceTimersByTime(10_000);
+    expect(events.onClose).toHaveBeenCalledExactlyOnceWith('LOST');
+    expect(sent).toEqual([]);
+  });
 });
 
 test.each([
@@ -204,14 +364,15 @@ test('annuler arrête la requête', async () => {
 });
 
 test('une requête sans réponse est abandonnée après 10 secondes', async () => {
-  stubPendingFetch();
-  const timeout = new AbortController();
-  // Les fausses horloges ne pilotent pas AbortSignal.timeout().
-  const createTimeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal);
+  vi.useFakeTimers();
+  const fetchMock = stubPendingFetch();
   const creating = createGameConnector().create(OPTIONS, events, signal);
   const result = expect(creating).rejects.toMatchObject({ failure: 'UNREACHABLE' });
-  await vi.waitFor(() => expect(createTimeout).toHaveBeenCalledWith(10_000));
-
-  timeout.abort(new DOMException('Délai dépassé', 'TimeoutError'));
+  const isAborted = () => fetchMock.mock.calls[0]?.[1]?.signal?.aborted;
+  await vi.advanceTimersByTimeAsync(9999);
+  expect(isAborted()).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(isAborted()).toBe(true);
   await result;
+  expect(vi.getTimerCount()).toBe(0);
 });

@@ -36,6 +36,7 @@ const SLOTS: PlayerSlot[] = ['PLAYER_1', 'PLAYER_2'];
 const TO_PLAY = { mustPlay: true, hasPlayed: false };
 const POSED = { mustPlay: false, hasPlayed: true };
 const WAITS = { mustPlay: false, hasPlayed: false };
+const RANDOM = 'Temps écoulé : ta carte a été tirée au hasard.';
 const BOTH_HIDDEN: SettledRound = { PLAYER_1: 'HIDDEN', PLAYER_2: 'HIDDEN' };
 
 afterEach(cleanup);
@@ -179,8 +180,47 @@ describe.each(SLOTS)('messages, %s', (slot) => {
       {},
       [
         ...['À toi de jouer', 'Choisis une carte dans ta main.'],
-        'Ton adversaire est déconnecté. Le minuteur est en pause.',
+        "Ton adversaire est déconnecté. Le jeu est en pause. S'il ne revient pas à temps, tu gagnes.",
       ],
+    ],
+    [
+      'il a posé, adversaire coupé',
+      POSED,
+      { ...TO_PLAY, isConnected: false },
+      {},
+      [
+        ...['Carte posée', 'Ton adversaire choisit la sienne.'],
+        "Ton adversaire est déconnecté. Le jeu est en pause. S'il ne revient pas à temps, tu gagnes.",
+      ],
+    ],
+    [
+      'carte tirée au hasard, de dos',
+      POSED,
+      TO_PLAY,
+      { isCardRandom: true },
+      ['Carte posée', RANDOM, 'Ton adversaire choisit la sienne.'],
+    ],
+    [
+      'carte tirée au hasard, vue',
+      POSED,
+      TO_PLAY,
+      { isCardRandom: true, playedCard: 'DOUBLE' },
+      ['Carte posée', RANDOM, 'Ton adversaire voit ta carte et choisit la sienne.'],
+    ],
+    [
+      "carte tirée au hasard à la manche d'avant, vue privée en retard",
+      TO_PLAY,
+      TO_PLAY,
+      { isCardRandom: true },
+      ['À toi de jouer', 'Choisis une carte dans ta main.'],
+    ],
+    [
+      // Rien n'est reçu de plus : le tirage adverse ne se voit pas.
+      "carte de l'adversaire tirée au hasard",
+      TO_PLAY,
+      POSED,
+      { opponentCard: 'DOUBLE' },
+      ['Tu vois la carte adverse', 'Elle est verrouillée. Choisis ta réponse.'],
     ],
   ])('%s', (_case, me, opponent, privateFields, expected) => {
     show(sides(PLAYING, slot, me, opponent), { ...mine, ...privateFields });
@@ -241,7 +281,7 @@ describe.each(SLOTS)('messages, %s', (slot) => {
     ]);
   });
 
-  test("révélation avec l'adversaire coupé : le résultat, puis la pause du minuteur", () => {
+  test("révélation avec l'adversaire coupé : le résultat, puis la pause, sans promesse", () => {
     const game = reveal(
       slot,
       { card: 'BOOST' },
@@ -253,9 +293,66 @@ describe.each(SLOTS)('messages, %s', (slot) => {
       'Tu gagnes la manche',
       'La plus haute valeur gagne.',
       '+1 point',
-      'Ton adversaire est déconnecté. Le minuteur est en pause.',
+      'Ton adversaire est déconnecté. Le jeu est en pause.',
       'Ta carte : Forgeron, valeur 6. Carte adverse : Voyante, valeur 2.',
     ]);
+  });
+
+  test('carte tirée au hasard : dite pendant la révélation, puis plus jamais', () => {
+    const revealed = reveal(
+      slot,
+      { card: 'BOOST' },
+      { card: 'REVEAL' },
+      { winner: slot, reason: 'HIGHEST_VALUE', points: 1 },
+    );
+    const game = sides(revealed, slot, POSED, POSED);
+    const random = { ...mine, isCardRandom: true };
+    const { update } = show(game, random);
+    expect(messageLines()).toEqual([
+      ...['Tu gagnes la manche', RANDOM, 'La plus haute valeur gagne.', '+1 point'],
+      'Ta carte : Forgeron, valeur 6. Carte adverse : Voyante, valeur 2.',
+    ]);
+
+    // La vue commune de la manche suivante arrive avant la vue privée.
+    const next = sides({ ...PLAYING, rounds: [won(slot, 'BOOST')] }, slot, TO_PLAY, TO_PLAY);
+    update(next, random);
+    expect(document.body.textContent).not.toContain('Temps écoulé');
+    update(next, mine);
+    expect(document.body.textContent).not.toContain('Temps écoulé');
+
+    // Même retard à la fin de la partie.
+    update(sides(FINISHED, slot, {}), random);
+    expect(document.body.textContent).not.toContain('Temps écoulé');
+
+    // L'adversaire voit la même révélation, sans ce texte.
+    cleanup();
+    show(game, privateView(opponentOf(slot)));
+    expect(document.body.textContent).not.toContain('Temps écoulé');
+  });
+
+  test.each([
+    [PLAYING, ' Si tu les épuises, tu perds.'],
+    [REVEALING, ''],
+  ])('hors ligne : $phase', (view, warning) => {
+    const connected = sides(view, slot, { absenceSecondsLeft: 62 }, { absenceSecondsLeft: 41 });
+    const { update } = show(connected, mine);
+    const online = messageLines();
+    const expected = [
+      'Connexion perdue',
+      "Nouvel essai en cours. Le plateau date d'avant la coupure.",
+      `Avant la coupure, il te restait 62 s d'absence pour toute la partie.${warning}`,
+    ];
+    update(connected, mine, false);
+    expect(messageLines()).toEqual(expected);
+    expectNoCard(message().outerHTML);
+
+    // Rien d'autre ne s'y ajoute : ces informations datent d'avant la coupure.
+    const absent = sides(connected, slot, POSED, { ...POSED, isConnected: false });
+    update(absent, { ...mine, isCardRandom: true }, false);
+    expect(messageLines()).toEqual(expected);
+
+    update(connected, mine);
+    expect(messageLines()).toEqual(online);
   });
 
   test.each<[GameResult['winner'] | 'me' | 'opponent', string[]]>([
@@ -609,6 +706,47 @@ describe.each(SLOTS)('plateau, %s', (slot) => {
   });
 });
 
+describe.each(SLOTS)('page entière, sans aucune trace des cartes jouées, %s', (slot) => {
+  const mine = { ...privateView(slot), hand: without('BOOST', 'DOUBLE') };
+  const posed = sides({ ...PLAYING, rounds: [BOTH_HIDDEN] }, slot, POSED, TO_PLAY);
+  const missing = THEMES.flatMap((theme) => [cardName('BOOST', theme), cardName('DOUBLE', theme)]);
+
+  test.each<[string, GameView, PrivateView, boolean]>([
+    ['hors ligne', posed, mine, false],
+    ['adversaire absent', sides(posed, slot, {}, { isConnected: false }), mine, true],
+    ['carte tirée au hasard', posed, { ...mine, isCardRandom: true }, true],
+  ])('%s', (_case, game, view, isOnline) => {
+    // BOOST est révélée puis recachée, et DOUBLE quitte la main : l'écran les a donc connues.
+    const revealed = reveal(
+      slot,
+      { card: 'BOOST' },
+      { card: 'BOOST' },
+      { winner: 'DRAW', reason: 'TIE', points: 0 },
+    );
+    const { update } = show(sides(revealed, slot, POSED, POSED), {
+      ...mine,
+      hand: without('BOOST'),
+    });
+    update(sides(posed, slot, TO_PLAY, TO_PLAY), { ...mine, hand: without('BOOST') });
+    fireEvent.click(button('4 Prince'));
+    update(game, view, isOnline);
+    expect(slotTexts('Toi').slice(0, 2)).toEqual([
+      'Manche 1 : carte face cachée',
+      'Manche 2 : carte face cachée',
+    ]);
+
+    // Balises, attributs et textes lus à voix haute compris.
+    const page = document.documentElement.cloneNode(true) as HTMLElement;
+    for (const word of ['BOOST', 'DOUBLE', ...missing]) {
+      expect(page.outerHTML).not.toContain(word);
+    }
+    const hand = page.querySelector('.hand');
+    expect(hand).not.toBeNull();
+    hand?.remove();
+    expectNoCard(page.outerHTML);
+  });
+});
+
 describe.each(SLOTS)('main, %s', (slot) => {
   const mine = privateView(slot);
   const toPlay = sides(PLAYING, slot, TO_PLAY, TO_PLAY);
@@ -732,6 +870,10 @@ describe.each(SLOTS)('main, %s', (slot) => {
   test('le tirage au hasard est annoncé tant que c’est à lui de jouer', () => {
     const { update } = show(toPlay, mine);
     const text = 'À zéro, une carte est jouée au hasard.';
+    expect(screen.getByText(text)).toBeTruthy();
+    update(toPlay, mine, false);
+    expect(screen.queryByText(text)).toBeNull();
+    update(toPlay, mine);
     expect(screen.getByText(text)).toBeTruthy();
     update(posed, mine);
     expect(screen.queryByText(text)).toBeNull();
@@ -885,6 +1027,61 @@ describe('minuteur', () => {
     // Après une Voyante, le minuteur repart.
     update(at(45), privateView());
     expect(warning()).toBeNull();
+  });
+
+  describe.each(SLOTS)('en pause ou hors ligne, %s', (slot) => {
+    const mine = privateView(slot);
+    const timer = () => query('.timer');
+    const rounds = [BOTH_HIDDEN, BOTH_HIDDEN];
+    const absent = (view: GameView, absenceSecondsLeft: number) =>
+      sides({ ...view, rounds, secondsLeft: 3 }, slot, TO_PLAY, {
+        isConnected: false,
+        absenceSecondsLeft,
+      });
+    const expectCalm = () => {
+      expect(timer().className).toBe('timer');
+      expect(timer().closest('[role], [aria-live]')).toBeNull();
+      expect(warning()).toBeNull();
+      expectNoCard(timer().outerHTML);
+    };
+
+    test.each([PLAYING, REVEALING])(
+      "le temps d'absence de l'adversaire défile sans être annoncé : $phase",
+      (view) => {
+        const { update } = show(absent(view, 62), mine);
+        const text = (seconds: number) =>
+          `Manche 3 sur 7, en pause. Ton adversaire a ${seconds} s pour revenir.`;
+        expect(timer().textContent).toBe(text(62));
+        expectCalm();
+
+        const observer = new MutationObserver(() => undefined);
+        for (const status of document.querySelectorAll('[role="status"]')) {
+          observer.observe(status, { childList: true, characterData: true, subtree: true });
+        }
+        update(absent(view, 1), mine);
+        expect(timer().textContent).toBe(text(1));
+        expect(observer.takeRecords()).toEqual([]);
+        expectCalm();
+      },
+    );
+
+    test.each([PLAYING, REVEALING])('hors ligne, aucun décompte : $phase', (view) => {
+      const { update } = show(absent(view, 62), mine, false);
+      expect(timer().textContent).toBe('Manche 3 sur 7');
+      expectCalm();
+      update({ ...view, rounds, secondsLeft: 3 }, mine, false);
+      expect(timer().textContent).toBe('Manche 3 sur 7');
+      expectCalm();
+    });
+
+    test('le minuteur normal reprend au retour', () => {
+      const { update } = show(at(9), mine, false);
+      expectCalm();
+      update(at(9), mine);
+      expect(timer().textContent).toBe('Manche 3 sur 7, 9 s');
+      expect(timer().className).toBe('timer urgent');
+      expect(warning()).not.toBeNull();
+    });
   });
 
   test("n'est ni rouge ni annoncé pendant la révélation, et disparaît à la fin", () => {

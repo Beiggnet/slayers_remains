@@ -82,7 +82,7 @@ export function Hand({
         )}
         {isSending && <p>Envoi de ta carte…</p>}
         {mustPlay && !isOnline && <p>Tu pourras poser ta carte une fois reconnecté.</p>}
-        {mustPlay && <p>À zéro, une carte est jouée au hasard.</p>}
+        {mustPlay && isOnline && <p>À zéro, une carte est jouée au hasard.</p>}
       </div>
     </section>
   );

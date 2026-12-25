@@ -24,7 +24,13 @@ export type Intent = 'CREATE' | 'JOIN' | 'RESUME';
 /** Ce que les écrans affichent. La clé secrète n'y figure jamais. */
 export type SessionState =
   | { status: 'HOME'; notice: Notice | null; canResume: boolean }
-  | { status: 'CONNECTING'; intent: Intent; isRetrying: boolean }
+  | {
+      status: 'CONNECTING';
+      intent: Intent;
+      isRetrying: boolean;
+      /** Univers de la place demandée. */
+      theme: number;
+    }
   | {
       status: 'IN_ROOM';
       code: string;
@@ -108,7 +114,7 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
     code = seat.code;
     // Avant la connexion : un rafraîchissement pendant l'attente ne doit pas perdre la place.
     isSaved = code === null || storage.saveTab({ code, seatKey, nickname, theme });
-    setState({ status: 'CONNECTING', intent, isRetrying: false });
+    setState({ status: 'CONNECTING', intent, isRetrying: false, theme });
     connect();
   }
 
@@ -199,6 +205,11 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
 
   function handleLoss(): void {
     link = null;
+    if (state.status === 'IN_ROOM' && state.game.phase === 'FINISHED') {
+      // Le résultat ne change plus. Revenir pourrait échouer et le faire disparaître.
+      attempt++;
+      return;
+    }
     if (state.status === 'IN_ROOM' && state.isOnline) {
       setState({ ...state, isOnline: false });
       connect();
@@ -213,7 +224,7 @@ export function createGameSession(connector: GameConnector, storage: SeatStorage
     // L'essai raté est terminé : ses derniers événements ne doivent plus compter.
     attempt++;
     if (state.status === 'CONNECTING' && !(state.isRetrying && state.intent === intent)) {
-      setState({ status: 'CONNECTING', intent, isRetrying: true });
+      setState({ status: 'CONNECTING', intent, isRetrying: true, theme });
     }
     retryTimer = setTimeout(connect, RETRY_MS);
   }

@@ -47,9 +47,8 @@ export function App({ session }: { session: GameSession }) {
     saveTheme(newTheme);
   }
 
-  // Dans une partie, l'univers est celui de la place : un autre onglet a pu changer le dernier choix.
-  const shownTheme =
-    state.status === 'IN_ROOM' ? themeByNumber(state.game.players[state.mine.slot].theme) : theme;
+  // Hors de l'accueil, l'univers est celui de la place : un autre onglet a pu changer le dernier choix.
+  const shownTheme = state.status === 'HOME' ? theme : themeByNumber(seatTheme(state));
 
   return (
     <div className="app" data-theme={shownTheme.id}>
@@ -96,7 +95,10 @@ function RoomScreen({ state, onPlay }: RoomScreenProps) {
   const { code, game, mine, isOnline, isSaved } = state;
   return (
     <>
-      <p role="status">{!isOnline && 'Connexion perdue. Nouvel essai en cours…'}</p>
+      {/* Pendant la partie, GameScreen l'annonce lui-même. */}
+      <p role="status">
+        {game.phase === 'WAITING' && !isOnline && 'Connexion perdue. Nouvel essai en cours…'}
+      </p>
       {!isSaved && game.phase !== 'FINISHED' && (
         <p>
           Ton navigateur bloque l'enregistrement. Si tu fermes ou rafraîchis cette page, tu perdras
@@ -110,6 +112,10 @@ function RoomScreen({ state, onPlay }: RoomScreenProps) {
       )}
     </>
   );
+}
+
+function seatTheme(state: Exclude<SessionState, { status: 'HOME' }>): number {
+  return state.status === 'CONNECTING' ? state.theme : state.game.players[state.mine.slot].theme;
 }
 
 const CONNECTING_TITLES: Record<Intent, string> = {

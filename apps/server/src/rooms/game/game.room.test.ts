@@ -604,6 +604,7 @@ function privateView(slot: PlayerSlot, view: Partial<PrivateView> = {}): Private
     playedCard: null,
     opponentCard: null,
     hasBoost: false,
+    isCardRandom: false,
     ...view,
   };
 }
@@ -694,7 +695,13 @@ describe('entrer dans une partie', () => {
     expect(host.state).toStrictEqual(expected);
     expect(guest.state).toStrictEqual(expected);
 
-    const view = { hand: [...CARDS], playedCard: null, opponentCard: null, hasBoost: false };
+    const view = {
+      hand: [...CARDS],
+      playedCard: null,
+      opponentCard: null,
+      hasBoost: false,
+      isCardRandom: false,
+    };
     expect(host.privateViews).toStrictEqual([{ ...view, slot: 'PLAYER_1' }]);
     expect(guest.privateViews).toStrictEqual([{ ...view, slot: 'PLAYER_2' }]);
   });
@@ -1242,6 +1249,77 @@ describe('anti-triche sur les octets reçus', () => {
     });
   });
 
+  describe.each(SLOTS)('la carte de %s est tirée au hasard', (slot) => {
+    /**
+     * REMOVAL sort de la main de `slot` à la manche 2, tirée au hasard ou posée 1 ms plus tôt. Rend
+     * ce que chacun reçoit à cet instant. Avec REVEAL à la manche 1, l'adversaire voit cette carte.
+     */
+    async function removalAfter(otherCard: Card, isRandom: boolean) {
+      const game = await startGame();
+      const { clients, room, settle, news } = game;
+      const other = opponentOf(slot);
+      const cards = bySlot<Card>(slot, 'BOOST', otherCard);
+      await playRounds(game, [[cards.PLAYER_1, cards.PLAYER_2]]);
+      if (otherCard !== 'REVEAL') {
+        clients[other].play(1, 'CANCEL');
+      }
+      await settle();
+      room.tick(44_999);
+      await news();
+
+      const opponentFrames = await framesDuring(clients[other], async () => {
+        if (isRandom) {
+          room.tick(1);
+        } else {
+          clients[slot].play(1, 'REMOVAL');
+        }
+        await settle();
+      });
+      expect(clients[other].state.players[slot].hasPlayed).toBe(true);
+      const { host, guest } = await news();
+      const received = { PLAYER_1: host, PLAYER_2: guest };
+      return { own: received[slot], opponent: received[other], opponentFrames, clients };
+    }
+
+    test.each<{ name: string; otherCard: Card; seen: Card | null }>([
+      { name: 'révélée aussitôt', otherCard: 'DOUBLE', seen: null },
+      { name: 'vue grâce à REVEAL', otherCard: 'REVEAL', seen: 'REMOVAL' },
+    ])(
+      "$name : lui seul l'apprend, l'adversaire reçoit les mêmes octets qu'après une pose",
+      async ({ otherCard, seen }) => {
+        const random = await removalAfter(otherCard, true);
+        const chosen = await removalAfter(otherCard, false);
+
+        const ownView = privateView(slot, { hand: without('REMOVAL', 'BOOST'), playedCard: seen });
+        expect(random.own.views).toStrictEqual([{ ...ownView, isCardRandom: true }]);
+        expect(chosen.own.views).toStrictEqual([ownView]);
+
+        const opponentView = privateView(opponentOf(slot), {
+          hand: without('REVEAL'),
+          opponentCard: 'REMOVAL',
+        });
+        expect(random.opponent.views).toStrictEqual(seen === null ? [] : [opponentView]);
+        expect(random.opponentFrames.length).toBeGreaterThan(0);
+        expect(random.opponentFrames).toEqual(chosen.opponentFrames);
+        const { privateViews } = random.clients[opponentOf(slot)];
+        expect(privateViews.some(({ isCardRandom }) => isCardRandom)).toBe(false);
+      },
+    );
+  });
+
+  test("l'état commun n'a aucun champ pour une carte tirée au hasard", async () => {
+    const { host, guest, room, settle } = await startGame();
+    room.tick(45_000);
+    await settle();
+    for (const { recorder } of [host, guest]) {
+      const shared = recorder.frames.filter(([code]) => code !== Protocol.ROOM_DATA);
+      const text = Buffer.concat(shared).toString('latin1');
+      // JOIN_ROOM décrit tous les champs de l'état : le détecteur y trouve bien leurs noms.
+      expect(text).toContain('mustPlay');
+      expect(text).not.toMatch(/random/i);
+    }
+  });
+
   test('le résultat de la manche ne part que pendant la révélation', async () => {
     const game = await startGame();
     const { host, guest, room, settle } = game;
@@ -1313,6 +1391,7 @@ describe('anti-triche sur les octets reçus', () => {
       playedCard: null,
       opponentCard: null,
       hasBoost: false,
+      isCardRandom: false,
     };
 
     // Manche 1 : la carte posée ne se voit nulle part, sauf par son absence dans la main de l'hôte.
@@ -1447,6 +1526,7 @@ describe('anti-triche sur les octets reçus', () => {
         playedCard: null,
         opponentCard: null,
         hasBoost: false,
+        isCardRandom: false,
       };
       const otherView = { ...viewerView, slot: otherSlot, hand: without('BOOST') };
 
@@ -1830,6 +1910,58 @@ describe('temps', () => {
       revealedRound: { PLAYER_1: { card: 'REMOVAL' }, PLAYER_2: { card: 'REMOVAL' } },
     });
     expect(host.privateViews.at(-1)?.hand).toContain('DOUBLE');
+  });
+
+  test.each(SLOTS)(
+    'une carte de %s arrivée trop tard : il apprend que la sienne est tirée au hasard',
+    async (slot) => {
+      const { clients, room, settle } = await startGame();
+      const opponent = clients[opponentOf(slot)];
+      opponent.play(0, 'CANCEL');
+      await settle();
+      clients[slot].takeNews();
+      opponent.takeNews();
+      room.wait(45_000);
+      clients[slot].play(0, 'DOUBLE');
+      await settle();
+
+      const view = privateView(slot, { hand: without('REMOVAL') });
+      expect(clients[slot].takeNews().views).toStrictEqual([{ ...view, isCardRandom: true }]);
+      room.tick(3_999);
+      await settle();
+      expect(clients[slot].takeNews().views).toEqual([]);
+
+      // La révélation terminée, une nouvelle vue retire l'information.
+      room.tick(1);
+      await settle();
+      expect(clients[slot].takeNews().views).toStrictEqual([view]);
+      expect(opponent.takeNews().views).toEqual([]);
+    },
+  );
+
+  test('les deux en retard : chacun apprend que sa carte est tirée au hasard', async () => {
+    const { room, news } = await startGame();
+    room.tick(45_000);
+    const { host, guest } = await news();
+    const view = { hand: without('REMOVAL'), isCardRandom: true };
+    expect(host.views).toStrictEqual([privateView('PLAYER_1', view)]);
+    expect(guest.views).toStrictEqual([privateView('PLAYER_2', view)]);
+  });
+
+  test.each(SLOTS)('la fin de la partie retire à %s cette information', async (slot) => {
+    const { clients, room, settle } = await startGame();
+    clients[opponentOf(slot)].play(0, 'BEATER');
+    await settle();
+    room.tick(45_000);
+    await settle();
+    expect(clients[slot].privateViews.at(-1)?.isCardRandom).toBe(true);
+
+    room.tick(4_000);
+    await settle();
+    expect(clients[slot].state.result).toStrictEqual({ winner: slot, reason: 'REMOVAL' });
+    expect(clients[slot].privateViews.at(-1)).toStrictEqual(
+      privateView(slot, { hand: without('REMOVAL') }),
+    );
   });
 
   test('une carte arrivée juste avant la fin est acceptée', async () => {
@@ -2277,9 +2409,65 @@ describe('retour en jeu', () => {
           points: 0,
         },
       });
-      expect(back.privateViews).toStrictEqual([privateView(slot, { hand: without('REMOVAL') })]);
+      expect(back.privateViews).toStrictEqual([
+        privateView(slot, { hand: without('REMOVAL'), isCardRandom: true }),
+      ]);
     },
   );
+
+  describe.each(SLOTS)('carte de %s tirée au hasard, puis retour', (slot) => {
+    test.each<[string, boolean]>([
+      ['pendant la révélation', false],
+      ["pendant que l'adversaire la voit grâce à REVEAL", true],
+    ])('%s : il en est prévenu à nouveau, lui seul', async (_, isSeen) => {
+      const game = await startGame();
+      const { room, clients, settle } = game;
+      const opponent = clients[opponentOf(slot)];
+      const cards = bySlot<Card>(slot, 'BOOST', isSeen ? 'REVEAL' : 'DOUBLE');
+      await playRounds(game, [[cards.PLAYER_1, cards.PLAYER_2]]);
+      if (!isSeen) {
+        opponent.play(1, 'CANCEL');
+        await settle();
+      }
+      room.tick(45_000);
+      await settle();
+      expect(opponent.state.phase).toBe(isSeen ? 'PLAYING' : 'REVEALING');
+
+      await clients[slot].drop();
+      room.tick(10_000);
+      await opponent.sync();
+      opponent.takeNews();
+      const back = await comeBack(game, slot);
+      expect(back.privateViews).toStrictEqual([
+        privateView(slot, {
+          hand: without('REMOVAL', 'BOOST'),
+          playedCard: isSeen ? 'REMOVAL' : null,
+          isCardRandom: true,
+        }),
+      ]);
+
+      // Un seul changement chez l'adversaire : la présence.
+      await opponent.sync();
+      const { shared, views } = opponent.takeNews();
+      expect(shared).toHaveLength(1);
+      expect(views).toEqual([]);
+      expect(opponent.privateViews.some(({ isCardRandom }) => isCardRandom)).toBe(false);
+    });
+
+    test('à la manche suivante, il ne reçoit plus rien à ce sujet', async () => {
+      const game = await startGame();
+      const { room, clients } = game;
+      room.tick(45_000);
+      await clients[slot].sync();
+      expect(clients[slot].privateViews.at(-1)?.isCardRandom).toBe(true);
+      room.tick(4_000);
+      await clients[slot].drop();
+
+      const back = await comeBack(game, slot);
+      expect(back.state.phase).toBe('PLAYING');
+      expect(back.privateViews).toStrictEqual([privateView(slot, { hand: without('REMOVAL') })]);
+    });
+  });
 
   interface Moment {
     moment: string;

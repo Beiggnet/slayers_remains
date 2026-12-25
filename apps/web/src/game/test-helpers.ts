@@ -80,6 +80,7 @@ export function privateView(slot: PlayerSlot = 'PLAYER_1'): PrivateView {
     playedCard: null,
     opponentCard: null,
     hasBoost: false,
+    isCardRandom: false,
   };
 }
 

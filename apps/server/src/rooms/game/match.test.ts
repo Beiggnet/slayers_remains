@@ -155,7 +155,7 @@ describe.each(SEATS)('du point de vue de $me', ({ me, other }) => {
 
   test('la carte posée quitte la main, sans être nommée dans la vue privée', () => {
     const match = startMatch();
-    const view = { slot: me, opponentCard: null, hasBoost: false };
+    const view = { slot: me, opponentCard: null, hasBoost: false, isCardRandom: false };
     const handWithoutDouble = ['REMOVAL', 'REVEAL', 'REVERSE', 'CANCEL', 'BOOST', 'BEATER'];
 
     expect(match.privateView(me)).toStrictEqual({ ...view, hand: ALL_CARDS, playedCard: null });
@@ -337,6 +337,7 @@ describe.each(SEATS)('du point de vue de $me', ({ me, other }) => {
       playedCard: null,
       opponentCard: null,
       hasBoost: false,
+      isCardRandom: false,
     };
     expect(match.privateView(me)).toStrictEqual(expected);
 
@@ -702,6 +703,7 @@ describe.each(SEATS)('carte posée par $me : de dos, sauf si $other la voit', ({
       playedCard: 'DOUBLE',
       opponentCard: null,
       hasBoost: false,
+      isCardRandom: false,
     });
     expect(match.privateView(other)).toStrictEqual({
       slot: other,
@@ -709,6 +711,7 @@ describe.each(SEATS)('carte posée par $me : de dos, sauf si $other la voit', ({
       playedCard: null,
       opponentCard: 'DOUBLE',
       hasBoost: false,
+      isCardRandom: false,
     });
 
     // Ni pendant la révélation, ni à la manche suivante.
@@ -937,6 +940,7 @@ describe.each(SEATS)('hasard, REVEAL et +2 du point de vue de $me', ({ me, other
     playedCard: null,
     opponentCard: null,
     hasBoost: false,
+    isCardRandom: false,
   };
 
   test('seul le joueur en retard reçoit une carte au hasard, tirée de sa main', () => {
@@ -1008,6 +1012,7 @@ describe.each(SEATS)('hasard, REVEAL et +2 du point de vue de $me', ({ me, other
       playedCard: 'DOUBLE',
       opponentCard: null,
       hasBoost: false,
+      isCardRandom: false,
     });
     expect(match.publicView()).toStrictEqual({
       phase: 'PLAYING',
@@ -1121,6 +1126,181 @@ describe.each(SEATS)('hasard, REVEAL et +2 du point de vue de $me', ({ me, other
     match.setConnected(other, false);
     match.advance(20_000);
     expect(match.publicView().secondsLeft).toBe(40);
+  });
+});
+
+describe.each(SEATS)('carte de $me tirée au hasard', ({ me, other }) => {
+  /** Ce que `me`, puis `other`, apprennent sur leur propre carte. */
+  const randoms = (match: Match) => [
+    match.privateView(me).isCardRandom,
+    match.privateView(other).isCardRandom,
+  ];
+  /** Le tirage prend REMOVAL, première carte de la main. `other` a posé `otherCard`. */
+  const drawnAgainst = (otherCard: Card) => {
+    const match = startMatch();
+    match.playCard(other, 0, otherCard);
+    match.advance(45_000);
+    expect(match.publicView()).toMatchObject({
+      phase: 'REVEALING',
+      revealedRound: { [me]: { card: 'REMOVAL' }, [other]: { card: otherCard } },
+    });
+    expect(randoms(match)).toEqual([true, false]);
+    return match;
+  };
+  /** `other` a joué REVEAL : `me` pose donc en premier, et `other` voit sa carte. */
+  const beforeFirstPlay = () => {
+    const match = startMatch();
+    playRounds(match, me, [['BOOST', 'REVEAL']]);
+    return match;
+  };
+  const drawnThenSeen = () => {
+    const match = beforeFirstPlay();
+    match.advance(45_000);
+    expect(match.publicView().phase).toBe('PLAYING');
+    expect(match.privateView(other).opponentCard).toBe('REMOVAL');
+    expect(randoms(match)).toEqual([true, false]);
+    return match;
+  };
+
+  test("lui seul l'apprend, jusqu'à la fin de la révélation", () => {
+    const match = drawnAgainst('CANCEL');
+    match.advance(3_999);
+    expect(match.publicView().phase).toBe('REVEALING');
+    expect(randoms(match)).toEqual([true, false]);
+    match.advance(1);
+    expect(match.publicView().phase).toBe('PLAYING');
+    expect(randoms(match)).toEqual([false, false]);
+  });
+
+  test('les deux en retard : chacun le sait, puis plus rien à la manche suivante', () => {
+    const match = startMatch();
+    match.advance(44_999);
+    expect(randoms(match)).toEqual([false, false]);
+    match.advance(1);
+    expect(randoms(match)).toEqual([true, true]);
+    endReveal(match);
+    expect(randoms(match)).toEqual([false, false]);
+    reveal(match, me, 'DOUBLE', 'CANCEL');
+    expect(randoms(match)).toEqual([false, false]);
+  });
+
+  test('une pose normale ne le signale jamais, même juste avant la fin du temps', () => {
+    const match = startMatch();
+    match.advance(44_999);
+    match.playCard(me, 0, 'DOUBLE');
+    expect(randoms(match)).toEqual([false, false]);
+    match.playCard(other, 0, 'CANCEL');
+    expect(randoms(match)).toEqual([false, false]);
+    match.advance(1);
+    expect(randoms(match)).toEqual([false, false]);
+  });
+
+  test('après un REVEAL : le premier est tiré au hasard, le second pose', () => {
+    const match = drawnThenSeen();
+    match.playCard(other, 1, 'CANCEL');
+    expect(match.publicView().phase).toBe('REVEALING');
+    expect(randoms(match)).toEqual([true, false]);
+    endReveal(match);
+    expect(randoms(match)).toEqual([false, false]);
+  });
+
+  test('après un REVEAL : le premier pose, le second est tiré au hasard', () => {
+    const match = beforeFirstPlay();
+    match.playCard(me, 1, 'DOUBLE');
+    match.advance(44_999);
+    expect(randoms(match)).toEqual([false, false]);
+    match.advance(1);
+    expect(match.publicView().phase).toBe('REVEALING');
+    expect(randoms(match)).toEqual([false, true]);
+    endReveal(match);
+    expect(randoms(match)).toEqual([false, false]);
+  });
+
+  test('après un REVEAL : les deux sont tirés au hasard, chacun à son tour', () => {
+    const match = drawnThenSeen();
+    match.advance(45_000);
+    expect(match.publicView().phase).toBe('REVEALING');
+    expect(randoms(match)).toEqual([true, true]);
+    endReveal(match);
+    expect(randoms(match)).toEqual([false, false]);
+  });
+
+  test.each([
+    ['pendant la révélation', 0, () => drawnAgainst('CANCEL')],
+    ["pendant que l'adversaire voit la carte", 1, drawnThenSeen],
+  ])('un coup arrivé trop tard ne change rien : %s', (_case, round, createMatch) => {
+    const match = createMatch();
+    const before = allViews(match);
+    expect(match.playCard(me, round, 'DOUBLE')).toBe(false);
+    expect(allViews(match)).toStrictEqual(before);
+    expect(randoms(match)).toEqual([true, false]);
+  });
+
+  test.each([
+    ['du joueur concerné', me],
+    ["de l'adversaire", other],
+  ])("une absence %s pendant la révélation ne l'efface pas", (_case, absentSlot) => {
+    const match = drawnAgainst('CANCEL');
+    match.setConnected(absentSlot, false);
+    match.advance(60_000);
+    expect(match.publicView().phase).toBe('REVEALING');
+    expect(randoms(match)).toEqual([true, false]);
+    match.setConnected(absentSlot, true);
+    expect(randoms(match)).toEqual([true, false]);
+    endReveal(match);
+    expect(randoms(match)).toEqual([false, false]);
+  });
+
+  test('la fin de la dernière révélation le retire', () => {
+    const match = drawnAgainst('BEATER');
+    endReveal(match);
+    expect(match.publicView().result).toStrictEqual({ winner: me, reason: 'REMOVAL' });
+    expect(randoms(match)).toEqual([false, false]);
+  });
+
+  describe.each([
+    ['pendant la révélation', () => drawnAgainst('CANCEL')],
+    ["pendant que l'adversaire voit la carte", drawnThenSeen],
+  ])('partie interrompue %s', (_moment, createMatch) => {
+    test.each<[string, (match: Match) => void]>([
+      ['son départ', (match) => match.leave(me)],
+      ["départ de l'adversaire", (match) => match.leave(other)],
+      [
+        'absence épuisée',
+        (match) => {
+          match.setConnected(me, false);
+          match.advance(75_000);
+        },
+      ],
+      [
+        'partie annulée',
+        (match) => {
+          match.setConnected(me, false);
+          match.setConnected(other, false);
+          match.advance(30_000);
+        },
+      ],
+    ])('%s : plus rien ne le signale', (_case, interrupt) => {
+      const match = createMatch();
+      interrupt(match);
+      expect(match.publicView().phase).toBe('FINISHED');
+      expect(randoms(match)).toEqual([false, false]);
+    });
+  });
+
+  test("l'adversaire voit exactement la même chose qu'après une pose", () => {
+    const seenByOther = (match: Match) => [match.publicView(), match.privateView(other)];
+
+    const chosen = startMatch();
+    chosen.playCard(other, 0, 'CANCEL');
+    chosen.advance(44_999);
+    chosen.playCard(me, 0, 'REMOVAL');
+    expect(seenByOther(drawnAgainst('CANCEL'))).toStrictEqual(seenByOther(chosen));
+
+    const chosenThenSeen = beforeFirstPlay();
+    chosenThenSeen.advance(44_999);
+    chosenThenSeen.playCard(me, 1, 'REMOVAL');
+    expect(seenByOther(drawnThenSeen())).toStrictEqual(seenByOther(chosenThenSeen));
   });
 });
 

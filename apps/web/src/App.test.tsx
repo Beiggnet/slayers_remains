@@ -531,6 +531,24 @@ describe('univers', () => {
     },
   );
 
+  test.each([0, 1, 2, 3])(
+    "au retour, l'écran de connexion prend l'univers de la place : %i",
+    async (theme) => {
+      const ids = ['medieval', 'sci-fi', 'western', 'martial-arts'];
+      localStorage.setItem('slayers-remains:theme', ids[(theme + 1) % 4] ?? '');
+      storage.saveTab({ ...SAVED, theme });
+      session.resumeTab();
+      show();
+      expect(heading().textContent).toBe('Retour dans ta partie…');
+      expect(shownTheme()).toBe(ids[theme]);
+      await fail('UNREACHABLE');
+      expect(shownTheme()).toBe(ids[theme]);
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      await fail('NOT_FOUND');
+      expect(shownTheme()).toBe(ids[(theme + 1) % 4]);
+    },
+  );
+
   test('choisir vite, puis créer aussitôt : aucun clic perdu', () => {
     show();
     const mouseClick = (element: Element) => fireEvent.click(element, { detail: 1 });
@@ -718,7 +736,7 @@ describe('attente', () => {
     expect(heading().textContent).toBe('En attente du retour du créateur');
     expect(
       screen.getByText(
-        "Ton adversaire, Léo, a créé cette partie. Elle commencera dès son retour. S'il ne revient pas, elle se fermera toute seule.",
+        "Ton adversaire, Léo, a créé cette partie. Elle commencera dès son retour. S'il ne revient pas, elle se fermera dans 6 minutes au plus.",
       ),
     ).toBeTruthy();
     expect(screen.getByText('Tu joues sous le pseudo Maëlle.')).toBeTruthy();
@@ -768,14 +786,17 @@ describe('attente', () => {
     expect(screen.getByText(warning)).toBeTruthy();
   });
 
-  test('connexion perdue, puis retrouvée', async () => {
-    await enter();
+  test.each<[PlayerSlot, string]>([
+    ['PLAYER_1', 'Fermer la partie'],
+    ['PLAYER_2', 'Quitter'],
+  ])('connexion perdue, puis retrouvée : %s', async (slot, leaveLabel) => {
+    await enter(WAITING, slot);
     const lost = 'Connexion perdue. Nouvel essai en cours…';
     expect(screen.queryByText(lost)).toBeNull();
     close('LOST');
     expect(screen.getByText(lost).getAttribute('role')).toBe('status');
-    expect(button('Fermer la partie')).toBeTruthy();
-    await act(() => connector.last.enter());
+    expect(button(leaveLabel)).toBeTruthy();
+    await act(() => connector.last.enter(WAITING, slot));
     expect(screen.queryByText(lost)).toBeNull();
   });
 });
@@ -868,6 +889,36 @@ describe('partie commencée', () => {
     expect(first.play).not.toHaveBeenCalled();
     expect(connector.last.play).toHaveBeenCalledExactlyOnceWith({ round: 0, card: 'BEATER' });
   });
+
+  test.each<PlayerSlot>(['PLAYER_1', 'PLAYER_2'])(
+    'une coupure en jeu est annoncée une seule fois, puis disparaît : %s',
+    async (slot) => {
+      await enter(PLAYING, slot);
+      close('LOST');
+      expect(screen.getAllByText(/Connexion perdue|Nouvel essai/)).toHaveLength(2);
+      expect(screen.getByRole('heading', { name: 'Connexion perdue' })).toBeTruthy();
+      expect(screen.queryByText('Connexion perdue. Nouvel essai en cours…')).toBeNull();
+      await act(() => connector.last.enter(PLAYING, slot));
+      expect(screen.queryByText(/Connexion perdue|Nouvel essai/)).toBeNull();
+    },
+  );
+
+  test.each<PlayerSlot>(['PLAYER_1', 'PLAYER_2'])(
+    "une coupure sur le résultat ne change rien à l'écran : %s",
+    async (slot) => {
+      await enter(PLAYING, slot);
+      receive(FINISHED);
+      const html = document.body.innerHTML;
+      close('LOST');
+      close('LOST');
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(document.body.innerHTML).toBe(html);
+      expect(connector.attempts).toHaveLength(1);
+      click("Retour à l'accueil");
+      expect(heading().textContent).toBe('Slayers Remains');
+      expect(screen.queryByRole('alert')).toBeNull();
+    },
+  );
 
   test("n'écrit aucune carte dans le stockage, l'adresse, le titre ni la console", async () => {
     const consoleText = watchConsole();

@@ -13,21 +13,43 @@ export interface TurnMessage {
 }
 
 /** Traduit les vues du serveur en phrases. Ne nomme aucune carte et ne déduit aucun résultat. */
-export function turnMessage(game: GameView, mine: PrivateView): TurnMessage {
+export function turnMessage(game: GameView, mine: PrivateView, isOnline: boolean): TurnMessage {
   const me = game.players[mine.slot];
   const opponent = game.players[opponentOf(mine.slot)];
 
   if (game.phase === 'FINISHED') {
     return endMessage(game.result, mine.slot, `Score : ${me.score} à ${opponent.score}.`);
   }
-  const message =
-    game.phase === 'REVEALING'
-      ? roundMessage(game.revealedRound, mine.slot)
-      : choiceMessage(game, mine);
-  if (!opponent.isConnected) {
-    message.lines.push('Ton adversaire est déconnecté. Le minuteur est en pause.');
+  const isRevealing = game.phase === 'REVEALING';
+  if (!isOnline) return offlineMessage(me.absenceSecondsLeft, isRevealing);
+
+  const { title, lines } = isRevealing
+    ? roundMessage(game.revealedRound, mine.slot)
+    : choiceMessage(game, mine);
+  // La vue commune arrive avant la vue privée : à la manche suivante, `isCardRandom` est encore vrai
+  // un court instant.
+  if (mine.isCardRandom && me.hasPlayed) {
+    lines.unshift('Temps écoulé : ta carte a été tirée au hasard.');
   }
-  return message;
+  if (!opponent.isConnected) {
+    const absence = 'Ton adversaire est déconnecté. Le jeu est en pause.';
+    // Pendant la révélation, la partie est peut-être déjà décidée : ne rien promettre.
+    lines.push(isRevealing ? absence : `${absence} S'il ne revient pas à temps, tu gagnes.`);
+  }
+  return { title, lines };
+}
+
+/** La dernière vue reçue est figée : elle ne donne que le temps d'absence d'avant la coupure. */
+function offlineMessage(absenceSecondsLeft: number, isRevealing: boolean): TurnMessage {
+  const absence = `Avant la coupure, il te restait ${absenceSecondsLeft} s d'absence pour toute la partie.`;
+  return {
+    title: 'Connexion perdue',
+    lines: [
+      "Nouvel essai en cours. Le plateau date d'avant la coupure.",
+      // Pendant la révélation, la partie est peut-être déjà décidée.
+      isRevealing ? absence : `${absence} Si tu les épuises, tu perds.`,
+    ],
+  };
 }
 
 function choiceMessage(game: GameView, mine: PrivateView): TurnMessage {

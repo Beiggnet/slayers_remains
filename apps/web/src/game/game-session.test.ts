@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { PlayerSlot } from '@slayers-remains/shared';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { CloseReason, ConnectFailure } from './game-connector';
 import { createGameSession, type GameSession, type Notice } from './game-session';
@@ -11,6 +12,7 @@ const THEME = 1;
 const SAVED = { code: CODE, seatKey: 'a'.repeat(32), nickname: 'Zoé_1', theme: 2 };
 const OTHER = { code: 'ABCDEF', seatKey: 'b'.repeat(32), nickname: 'Max', theme: 3 };
 
+const SLOTS: PlayerSlot[] = ['PLAYER_1', 'PLAYER_2'];
 const HIDDEN = { PLAYER_1: 'HIDDEN', PLAYER_2: 'HIDDEN' } as const;
 
 const storage = createSeatStorage();
@@ -31,10 +33,11 @@ afterEach(() => {
 });
 
 const home = (notice: Notice | null, canResume = false) => ({ status: 'HOME', notice, canResume });
-const connecting = (intent: string, isRetrying = false) => ({
+const connecting = (intent: string, isRetrying = false, theme = THEME) => ({
   status: 'CONNECTING',
   intent,
   isRetrying,
+  theme,
 });
 
 /** Session qui reprend SAVED, comme après un rafraîchissement. */
@@ -91,7 +94,7 @@ describe('depuis l’accueil', () => {
   test('reprendre utilise la place du navigateur et la donne à l’onglet', () => {
     storage.saveBrowser(SAVED);
     session.resume();
-    expect(session.getState()).toEqual(connecting('RESUME'));
+    expect(session.getState()).toEqual(connecting('RESUME', false, SAVED.theme));
     expect(connector.last).toMatchObject(SAVED);
     expectStored(SAVED, SAVED);
   });
@@ -109,7 +112,7 @@ describe('depuis l’accueil', () => {
 
     storage.saveTab(OTHER);
     session.resumeTab();
-    expect(session.getState()).toEqual(connecting('RESUME'));
+    expect(session.getState()).toEqual(connecting('RESUME', false, OTHER.theme));
     expect(connector.last).toMatchObject(OTHER);
   });
 });
@@ -152,6 +155,7 @@ describe('connexion', () => {
   ])('%s : essai toutes les 2 secondes, un à la fois, avec la même clé', async (intent, start) => {
     start();
     const { seatKey, nickname, theme } = connector.last;
+    expect(session.getState()).toEqual(connecting(intent, false, theme));
     for (let count = 1; count <= 3; count++) {
       expect(connector.attempts).toHaveLength(count);
       // Tant que l'essai n'a pas répondu, aucun autre ne part.
@@ -159,7 +163,7 @@ describe('connexion', () => {
       expect(connector.attempts).toHaveLength(count);
 
       await connector.last.fail('UNREACHABLE');
-      expect(session.getState()).toEqual(connecting(intent, true));
+      expect(session.getState()).toEqual(connecting(intent, true, theme));
       vi.advanceTimersByTime(1999);
       expect(connector.attempts).toHaveLength(count);
       vi.advanceTimersByTime(1);
@@ -250,6 +254,59 @@ describe('dans le salon', () => {
     expect(session.getState()).toMatchObject({ isOnline: false, game: PLAYING });
     connector.last.events.onPrivateView(privateView());
     expect(session.getState()).toMatchObject({ isOnline: true, game: REVEALING });
+  });
+
+  describe.each(SLOTS)('coupure sur le résultat, %s', (slot) => {
+    async function enterFinished() {
+      session.join(CODE, NICKNAME, THEME);
+      await connector.last.enter(PLAYING, slot);
+      connector.last.events.onGame(FINISHED);
+      return session.getState();
+    }
+
+    test('le résultat reste, sans nouvel essai, même si la coupure se répète', async () => {
+      const finished = await enterFinished();
+      const listener = vi.fn();
+      session.subscribe(listener);
+      for (let count = 0; count < 2; count++) {
+        connector.last.close('LOST');
+        vi.advanceTimersByTime(60_000);
+        expect(session.getState()).toBe(finished);
+      }
+      // Rien de ce que cette connexion envoie encore ne compte.
+      connector.last.events.onGame(PLAYING);
+      connector.last.close('ROOM_CLOSED');
+      expect(session.getState()).toBe(finished);
+      expect(listener).not.toHaveBeenCalled();
+      expect(connector.attempts).toHaveLength(1);
+    });
+
+    test("le retour à l'accueil marche, et une autre partie peut commencer", async () => {
+      await enterFinished();
+      const finished = connector.last;
+      finished.close('LOST');
+      session.leave();
+      expect(session.getState()).toEqual(home(null));
+      expect(finished.leave).not.toHaveBeenCalled();
+      expectStored(null, null);
+
+      session.create(NICKNAME, THEME);
+      await connector.last.enter();
+      expect(session.getState()).toMatchObject({ status: 'IN_ROOM', isOnline: true });
+    });
+
+    test('après une première coupure en jeu et un retour sur le résultat', async () => {
+      session.join(CODE, NICKNAME, THEME);
+      await connector.last.enter(PLAYING, slot);
+      connector.last.close('LOST');
+      await connector.last.enter(FINISHED, slot);
+      const finished = session.getState();
+      expect(finished).toMatchObject({ isOnline: true, game: FINISHED });
+      connector.last.close('LOST');
+      vi.advanceTimersByTime(60_000);
+      expect(session.getState()).toBe(finished);
+      expect(connector.attempts).toHaveLength(2);
+    });
   });
 
   test.each<[ConnectFailure, Notice]>([

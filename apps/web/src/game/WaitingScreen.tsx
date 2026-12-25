@@ -20,7 +20,7 @@ export function WaitingScreen({ code, game, slot }: Props) {
         ) : (
           <p>
             Ton adversaire, {game.players.PLAYER_1.nickname}, a créé cette partie. Elle commencera
-            dès son retour. S'il ne revient pas, elle se fermera toute seule.
+            dès son retour. S'il ne revient pas, elle se fermera dans 6 minutes au plus.
           </p>
         )}
         <p>Tu joues sous le pseudo {game.players[slot].nickname}.</p>
