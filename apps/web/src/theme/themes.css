@@ -1,0 +1,60 @@
+/*
+ * Toutes les couleurs du site. themes.test.ts vérifie le contraste de ces couples dans chaque
+ * univers : --text, --accent, --error et --ok s'écrivent sur --page ou --panel, --on-accent sur --accent.
+ * --sky et --haze sont trop claires pour porter du texte.
+ */
+:root {
+  --text: #f4f7ff;
+  --panel: #090a14;
+  --error: #ff9a92;
+  --ok: #6fd58c;
+  --shade: rgb(0 0 0 / 70%);
+}
+
+[data-theme='medieval'] {
+  --sky: #8b9098;
+  --haze: #4b5058;
+  --page: #212429;
+  --accent: #efe8d6;
+  --on-accent: #26211a;
+  --line: #a6a49c;
+  --title-font: 'Grenze Gotisch', Georgia, serif;
+  --title-weight: 700;
+  --title-scale: 1.22;
+}
+
+[data-theme='sci-fi'] {
+  --sky: #c23a92;
+  --haze: #5a1a68;
+  --page: #1f0a33;
+  --accent: #ff9bdc;
+  --on-accent: #2c0620;
+  --line: #ff2fa6;
+  --title-font: 'Oxanium', system-ui, sans-serif;
+  --title-weight: 700;
+  --title-scale: 1.08;
+}
+
+[data-theme='western'] {
+  --sky: #d8803c;
+  --haze: #84421f;
+  --page: #2f170e;
+  --accent: #ffdf8c;
+  --on-accent: #321a05;
+  --line: #f07c22;
+  --title-font: 'Rye', Georgia, serif;
+  --title-weight: 400;
+  --title-scale: 0.98;
+}
+
+[data-theme='martial-arts'] {
+  --sky: #2f5fb4;
+  --haze: #152f6c;
+  --page: #081230;
+  --accent: #a9d6ff;
+  --on-accent: #06142c;
+  --line: #3f86ea;
+  --title-font: 'Anton', Impact, sans-serif;
+  --title-weight: 400;
+  --title-scale: 1.04;
+}

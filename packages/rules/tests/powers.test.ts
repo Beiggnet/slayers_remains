@@ -130,6 +130,52 @@ describe('BOOST', () => {
   });
 });
 
+describe('raison de la manche avec un bonus de BOOST', () => {
+  it('REVERSE annulé par CANCEL : la plus haute valeur gagne, même avec le bonus', () => {
+    // CANCEL à 7 contre REVERSE à 3.
+    const first = playRound(playGame(['BOOST', 'BEATER']), 'CANCEL', 'REVERSE').round;
+    expect(first).toMatchObject({ winner: 'PLAYER_1', reason: 'HIGHEST_VALUE', points: 1 });
+
+    const second = playRound(playGame(['BEATER', 'BOOST']), 'REVERSE', 'CANCEL').round;
+    expect(second).toMatchObject({ winner: 'PLAYER_2', reason: 'HIGHEST_VALUE', points: 1 });
+  });
+
+  it('deux REVERSE, un seul bonus : la plus petite valeur gagne', () => {
+    const first = playRound(playGame(['BOOST', 'BEATER']), 'REVERSE', 'REVERSE').round;
+    expect(first).toMatchObject({ winner: 'PLAYER_2', reason: 'LOWEST_VALUE', points: 1 });
+
+    const second = playRound(playGame(['BEATER', 'BOOST']), 'REVERSE', 'REVERSE').round;
+    expect(second).toMatchObject({ winner: 'PLAYER_1', reason: 'LOWEST_VALUE', points: 1 });
+  });
+
+  it('égalité créée par le bonus : personne ne marque, même avec DOUBLE', () => {
+    const { game, round } = playRound(playGame(['BOOST', 'BEATER']), 'DOUBLE', 'BOOST');
+    expect(round.played.PLAYER_1.finalValue).toBe(6);
+    expect(round.played.PLAYER_2.finalValue).toBe(6);
+    expect(round).toMatchObject({ winner: null, reason: 'TIE', points: 0 });
+    expect(game.players.PLAYER_1.score).toBe(0);
+    // Le point de la première manche, gagnée par BEATER.
+    expect(game.players.PLAYER_2.score).toBe(1);
+  });
+
+  it('égalité dans une manche inversée : la raison reste TIE', () => {
+    // REMOVAL à 3 contre REVERSE à 3, dont le pouvoir est actif.
+    const { round } = playRound(playGame(['BOOST', 'BEATER']), 'REMOVAL', 'REVERSE');
+    expect(round.played.PLAYER_1.finalValue).toBe(3);
+    expect(round.played.PLAYER_2).toEqual({
+      card: 'REVERSE',
+      finalValue: 3,
+      isPowerCancelled: false,
+    });
+    expect(round).toMatchObject({ winner: null, reason: 'TIE', points: 0 });
+  });
+
+  it('REMOVAL contre BEATER à 9 : la raison reste REMOVAL', () => {
+    const { round } = playRound(playGame(['REVEAL', 'BOOST']), 'REMOVAL', 'BEATER');
+    expect(round).toMatchObject({ winner: 'PLAYER_1', reason: 'REMOVAL', points: 0 });
+  });
+});
+
 describe('REVEAL', () => {
   function whoSeesOpponentCard({ players: { PLAYER_1, PLAYER_2 } }: GameState) {
     return [PLAYER_1.seesOpponentCard, PLAYER_2.seesOpponentCard];
@@ -153,5 +199,6 @@ describe('REVEAL', () => {
 
   it('ne montre rien si CANCEL était en face', () => {
     expect(whoSeesOpponentCard(playGame(['REVEAL', 'CANCEL']))).toEqual([false, false]);
+    expect(whoSeesOpponentCard(playGame(['CANCEL', 'REVEAL']))).toEqual([false, false]);
   });
 });

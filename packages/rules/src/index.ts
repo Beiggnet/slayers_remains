@@ -7,5 +7,6 @@ export type {
   PlayedCard,
   PlayerSlot,
   PlayerState,
+  RoundReason,
   RoundResult,
 } from './types.js';

@@ -1,5 +1,4 @@
-import type { Card } from '@slayers-remains/shared';
-import { CARD_VALUES } from './card-values.js';
+import { CARD_VALUES, type Card } from '@slayers-remains/shared';
 import { IllegalPlayError } from './errors.js';
 import {
   findRemovalWinner,
@@ -72,11 +71,19 @@ function resolveRound(
 
   const removalWinner = findRemovalWinner(played);
   if (removalWinner !== null) {
-    return { played, winner: removalWinner, points: 0 };
+    return { played, winner: removalWinner, reason: 'REMOVAL', points: 0 };
   }
 
   const winner = findWinnerByValue(played);
-  return { played, winner, points: winner === null ? 0 : pointsForWinningCard(played[winner]) };
+  if (winner === null) {
+    return { played, winner, reason: 'TIE', points: 0 };
+  }
+  return {
+    played,
+    winner,
+    reason: isRoundReversed(played) ? 'LOWEST_VALUE' : 'HIGHEST_VALUE',
+    points: pointsForWinningCard(played[winner]),
+  };
 }
 
 function toPlayedCard(player: PlayerState, card: Card, oppositeCard: Card): PlayedCard {

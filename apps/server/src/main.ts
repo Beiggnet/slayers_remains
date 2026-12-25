@@ -4,9 +4,10 @@ import { matchMaker, Server as GameServer } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { STATUS_ROOM } from '@slayers-remains/shared';
+import { GAME_ROOM, STATUS_ROOM } from '@slayers-remains/shared';
 import { AppModule } from './app.module.js';
 import { readEnv } from './env.js';
+import { GameRoom } from './rooms/game/game.room.js';
 import { StatusRoom } from './rooms/status.room.js';
 
 const env = readEnv();
@@ -25,6 +26,7 @@ const gameServer = new GameServer({
   transport: new WebSocketTransport({ server: app.getHttpServer() as HttpServer }),
 });
 gameServer.define(STATUS_ROOM, StatusRoom);
+gameServer.define(GAME_ROOM, GameRoom);
 gameServer.onShutdown(() => app.close());
 
 await gameServer.listen(env.port);

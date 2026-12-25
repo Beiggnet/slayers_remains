@@ -1,19 +1,632 @@
 :root {
-  color-scheme: light dark;
-  font-family: system-ui, sans-serif;
+  color-scheme: dark;
+  background: var(--panel);
+  font-family: 'Alegreya Sans', system-ui, sans-serif;
+  font-size: 112.5%;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+.app {
+  min-height: 100vh;
+  /* La lueur des portails va jusqu'aux bords, barre de défilement comprise. */
+  overflow-x: clip;
+  background: linear-gradient(var(--page), var(--panel));
+  color: var(--text);
 }
 
 main {
-  max-width: 24rem;
-  margin: 4rem auto;
-  padding: 0 1rem;
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 1.25rem 1rem 2rem;
+  overflow-wrap: anywhere;
+}
+
+main > :is(p, section, button) {
+  display: block;
+  max-width: 26rem;
+  margin-inline: auto;
+}
+
+main > p {
+  text-align: center;
+}
+
+h1,
+h2,
+legend {
+  font-family: var(--title-font);
+  font-weight: var(--title-weight);
+  line-height: 1.2;
+}
+
+h1 {
+  margin: 0 0 1rem;
+  font-size: calc(1.75rem * var(--title-scale));
+  text-align: center;
+}
+
+.home h1 {
+  font-family: 'Metamorphous', Georgia, serif;
+  font-size: clamp(1.6rem, 1rem + 3vw, 2.5rem);
+  font-weight: 400;
+}
+
+/* Le titre reçoit le focus pour le lecteur d'écran, mais ne s'active pas. */
+h1:focus {
+  outline: none;
+}
+
+h2 {
+  font-size: calc(1.25rem * var(--title-scale));
+}
+
+.panel {
+  padding: 1.25rem;
+  border: 2px solid var(--line);
+  background: var(--panel);
+}
+
+main > .panel,
+main > .panel + section {
+  margin-bottom: 1.5rem;
+}
+
+.panel > :first-child {
+  margin-top: 0;
+}
+
+.panel > :last-child {
+  margin-bottom: 0;
+}
+
+button,
+input[type='text'] {
+  width: 100%;
+  min-height: 3rem;
+  padding: 0.5rem 1rem;
+  border: 2px solid var(--accent);
+  border-radius: 0;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+
+button {
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* La forme est sur ::before : posé sur le bouton, clip-path couperait le contour de focus. */
+button.primary {
+  position: relative;
+  isolation: isolate;
+  border-color: transparent;
+  background: none;
+  color: var(--on-accent);
+}
+
+button.primary::before {
+  position: absolute;
+  z-index: -1;
+  inset: -2px;
+  background: var(--accent);
+  clip-path: polygon(
+    0.6rem 0,
+    100% 0,
+    100% calc(100% - 0.6rem),
+    calc(100% - 0.6rem) 100%,
+    0 100%,
+    0 0.6rem
+  );
+  content: '';
+}
+
+/* Contrastes forcés de Windows : la forme disparaît, la bordure du bouton la remplace. */
+@media (forced-colors: active) {
+  button.primary::before {
+    display: none;
+  }
+}
+
+/* Contour clair entre deux bandes sombres : il se voit sur tous les fonds. */
+:is(button, input[type='text']):focus-visible,
+.portals label:has(:focus-visible) .portal-name {
+  outline: 3px solid var(--text);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 8px var(--panel);
+}
+
+label {
+  font-weight: 700;
+}
+
+input[type='text'] {
+  margin-top: 0.25rem;
+}
+
+#invite-code {
+  text-transform: uppercase;
+}
+
+input[aria-invalid='true'] {
+  border-color: var(--error);
+}
+
+[role='alert'] {
+  color: var(--error);
+  font-weight: 700;
+}
+
+/* Reste dans la page même vide, pour être annoncé dès qu'il se remplit. */
+[role='status']:empty {
+  margin: 0;
+}
+
+.theme-picker {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  text-align: center;
+}
+
+.theme-picker legend {
+  margin: 0 auto;
+  padding: 0;
+  font-size: calc(1.25rem * var(--title-scale));
+}
+
+.theme-picker p {
+  margin: 0.5rem 0 1rem;
+}
+
+.portals {
+  display: grid;
+  /* Quatre portails de front, même à 320 px, ou deux par ligne si le texte est très agrandi. */
+  grid-template-columns: repeat(auto-fit, minmax(min(3.6rem, 40%), 1fr));
+  gap: 0.25rem;
+  margin: 0 calc(50% - 50vw);
+  padding: 0 max(1rem, 50vw - 27rem);
+}
+
+.portals,
+.portal img {
+  background: radial-gradient(closest-side, var(--sky), var(--haze) 55%, transparent);
+}
+
+.portals label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: pointer;
+}
+
+/* Le dessin grandit dans une place fixe : rien ne bouge autour de lui. */
+.portals img {
+  width: 100%;
+  aspect-ratio: 5 / 7;
+  padding: 10%;
+}
+
+.portals label:has(:checked) img {
+  padding: 0;
+}
+
+.portal-name {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  align-items: center;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.25rem 0;
+  border: 2px solid var(--line);
+  background: var(--panel);
+  font-size: 0.8rem;
+  line-height: 1.15;
+}
+
+.portals input {
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: 0 0 0.2rem;
+  accent-color: var(--accent);
+}
+
+.portals label:has(:checked) .portal-name {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.portals input:checked {
+  accent-color: var(--on-accent);
+}
+
+.entry {
+  display: grid;
+  gap: 1.5rem;
+}
+
+/* Les deux boutons restent alignés, même si un texte prend une ligne de plus. */
+.entry > * {
+  display: flex;
+  flex-direction: column;
+}
+
+.entry button {
+  margin-top: auto;
+}
+
+.waiting {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+  text-align: center;
+}
+
+.waiting .panel {
+  grid-column: 1 / -1;
+}
+
+.portal {
+  margin: 0;
+}
+
+.portal img {
+  display: block;
+  width: 100%;
+  max-width: 8rem;
+  aspect-ratio: 5 / 7;
+  margin: 0 auto;
+}
+
+.invite-code {
+  position: relative;
+  margin: 1rem 0;
+  color: var(--accent);
+  font-family: 'Oxanium', ui-monospace, monospace;
+  font-size: 2rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+/* Les deux lignes se font face : l'adversaire en haut, le joueur en bas, son nom dessous. */
+.board {
+  display: grid;
+  gap: 0.35rem;
+  /* Sur téléphone, les décors vont presque jusqu'aux bords : les cartes y gagnent en taille. */
+  margin: 0 -0.75rem;
+}
+
+.side {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.35rem;
+}
+
+/* Aucun texte dessus : le nom, le score et les cartes ont chacun leur fond sombre. */
+.scenery {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 62%;
+}
+
+.mine .scenery {
+  object-position: 50% 30%;
+}
+
+.side.mine {
+  flex-direction: column-reverse;
+}
+
+.player {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 0;
+  padding: 0.15rem 0.5rem;
+  background: var(--panel);
+}
+
+.score {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.6rem;
+  font-weight: 700;
+}
+
+.pips {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.pip {
+  width: 0.55rem;
+  height: 0.55rem;
+  border: 2px solid var(--line);
+  transform: rotate(45deg);
+}
+
+.pip.won {
+  border: 2px solid var(--accent);
+  background: var(--accent);
+}
+
+.slots,
+.hand-cards {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.slots {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.2rem;
+}
+
+.mine .slots {
+  align-items: flex-start;
+}
+
+/* Le liseré sombre sépare le bord de la carte du décor. */
+.slots li {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 2px;
+  background: var(--panel);
+}
+
+/* La manche en cours est agrandie. */
+.slots .current {
+  flex-grow: 3;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 5 / 7;
+  border: 2px solid var(--accent);
+  background: var(--panel);
+  line-height: 1.15;
+  text-align: center;
+}
+
+.card-empty {
+  border: 1px dashed var(--line);
+}
+
+/* Aucun texte visible sur un dos. Le dégradé reste si le dessin ne se charge pas. */
+.card-back {
+  border: 2px solid var(--line);
+  background: radial-gradient(closest-side, var(--line), var(--panel));
+}
+
+.card-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* La valeur et le nom sont par-dessus le dessin, chacun sur son fond sombre. */
+.card-value {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 0.1rem 0.35rem 0.15rem;
+  background: var(--panel);
+  color: var(--accent);
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Le calcul du bonus, « 6 + 2 = 8 », tient sur une ligne même à 320 px. */
+.card-value.boosted {
+  padding-inline: 0.25rem;
+  font-size: 0.9rem;
+}
+
+.card-caption {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.15rem 0;
+  background: var(--panel);
+}
+
+.card-name,
+.card-note {
+  max-width: 100%;
+  font-size: 0.7rem;
+  hyphens: auto;
+}
+
+.card-note {
+  font-weight: 700;
+}
+
+/* Trop étroit pour un nom : le lecteur d'écran, lui, le lit toujours. */
+.slots li:not(.current) .card-value {
+  font-size: 0.9rem;
+}
+
+.slots .card-caption {
+  display: none;
+}
+
+.slots .current .card-caption {
+  display: flex;
+}
+
+/* Le titre reste discret : la main doit tenir à l'écran d'un téléphone. */
+main:has(.game) h1 {
+  margin-bottom: 0.25rem;
+  font-size: calc(1.35rem * var(--title-scale));
+}
+
+.timer {
+  margin: 0 0 0.35rem;
+  text-align: center;
+  font-weight: 700;
+}
+
+.urgent {
+  color: var(--error);
+}
+
+/* Avec .panel, pour passer avant ses marges. */
+.panel.message {
+  max-width: 34rem;
+  margin: 0.75rem auto;
+  padding: 0.75rem 1rem;
+  text-align: center;
+}
+
+.message :is(h2, p) {
+  margin: 0;
+}
+
+.hand-area {
+  margin-bottom: 1.5rem;
+  text-align: center;
+}
+
+.boost {
+  margin: 0 0 0.5rem;
+  color: var(--accent);
+}
+
+.boost strong {
+  padding: 0 0.35rem;
+  border: 2px solid var(--accent);
+}
+
+.hand-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.25rem;
+  max-width: 26rem;
+  margin: 0 auto;
+}
+
+.hand-cards .card-name {
+  font-weight: 500;
+}
+
+.hand-cards button {
+  position: relative;
+  display: block;
+  aspect-ratio: 5 / 7;
+  padding: 0;
+  line-height: 1.15;
+}
+
+/* Le contour de focus passe devant les cartes voisines. */
+.hand-cards button:focus-visible {
+  z-index: 1;
+}
+
+/* Le cadre épais et le soulignement distinguent la carte choisie sans la couleur. */
+.hand-cards [aria-pressed='true'] {
+  border: 6px solid var(--accent);
+}
+
+.hand-cards [aria-pressed='true'] :is(.card-value, .card-caption) {
+  background: var(--accent);
+  color: var(--on-accent);
+  text-decoration: underline;
+}
+
+/* Le cadre est plus épais de 4 px : sans ce décalage, le nom perdrait de la place. */
+.hand-cards [aria-pressed='true'] .card-value {
+  top: -4px;
+  left: -4px;
+}
+
+.hand-cards [aria-pressed='true'] .card-caption {
+  right: -4px;
+  bottom: -4px;
+  left: -4px;
+}
+
+/* Place gardée : la page ne saute pas quand une carte est choisie. */
+.choice {
+  max-width: 26rem;
+  min-height: 11rem;
+  margin: 0 auto;
+}
+
+.choice p {
+  margin: 0.5rem 0;
+}
+
+button[aria-disabled='true'] {
+  border: 2px dashed var(--line);
+  cursor: not-allowed;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+dialog {
+  width: min(24rem, calc(100% - 2rem));
+  padding: 1.25rem;
+  border: 2px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+}
+
+dialog::backdrop {
+  background: var(--shade);
+}
+
+.actions {
+  display: grid;
+  gap: 1rem;
 }
 
 dl > div {
   display: flex;
   justify-content: space-between;
   padding: 0.5rem 0;
-  border-bottom: 1px solid light-dark(#ddd, #444);
+  border-bottom: 1px solid var(--line);
 }
 
 dd {
@@ -21,9 +634,159 @@ dd {
 }
 
 dd[data-status='ok'] {
-  color: light-dark(#17692f, #6fd58c);
+  color: var(--ok);
 }
 
 dd[data-status='error'] {
-  color: light-dark(#b3261e, #ff9a92);
+  color: var(--error);
+}
+
+@media (width >= 44rem) {
+  .portals {
+    gap: 1rem;
+  }
+
+  .portal-name {
+    flex-direction: row;
+    justify-content: center;
+    gap: 0.5rem;
+    font-size: 1.1rem;
+  }
+
+  .portals input {
+    margin: 0;
+  }
+
+  .entry {
+    grid-template-columns: 1fr 1fr;
+    gap: 2.5rem;
+    max-width: 54rem;
+    margin: 0 auto;
+  }
+
+  .waiting {
+    grid-template-columns: 1fr 22rem 1fr;
+    align-items: center;
+  }
+
+  .waiting .panel {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .portal {
+    grid-row: 1;
+  }
+
+  .portal img {
+    max-width: 18rem;
+  }
+
+  .slots {
+    gap: 0.5rem;
+  }
+
+  .board {
+    max-width: 40rem;
+    margin: 0 auto;
+  }
+
+  .card-value.boosted {
+    font-size: 1.25rem;
+  }
+
+  .slots .current {
+    flex-grow: 1.6;
+  }
+
+  .slots .card-caption {
+    display: flex;
+  }
+
+  .pips {
+    gap: 0.5rem;
+  }
+
+  .pip {
+    width: 0.75rem;
+    height: 0.75rem;
+  }
+
+  .card-value,
+  .slots li:not(.current) .card-value {
+    font-size: 1.75rem;
+  }
+
+  .card-name,
+  .card-note {
+    font-size: 0.8rem;
+  }
+
+  .hand-cards {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    max-width: 40rem;
+  }
+}
+
+/* Cartes étroites, mais avec leur nom : le plus long doit tenir sur une ligne. */
+@media (44rem <= width < 76rem) {
+  .slots li:not(.current) .card-name,
+  .hand-cards .card-name {
+    font-size: 0.7rem;
+    letter-spacing: -0.04em;
+  }
+}
+
+/* Plateau à gauche, message et main à droite : tout se voit sans défiler. */
+@media (width >= 64rem) {
+  main:has(.game) {
+    max-width: 70rem;
+    padding: 0.75rem 1rem;
+  }
+
+  .game {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(17rem, 31vw, 21.5rem);
+    grid-template-rows: auto auto 1fr;
+    column-gap: 1.5rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .game .timer {
+    grid-column: 1 / -1;
+  }
+
+  .game .board {
+    grid-row: 2 / span 2;
+    align-content: start;
+    width: 100%;
+    max-width: none;
+  }
+
+  .game .message {
+    grid-row: 2;
+    grid-column: 2;
+    width: 100%;
+  }
+
+  .game .hand-area {
+    grid-row: 3;
+    grid-column: 2;
+    margin-bottom: 0;
+  }
+
+  .game .choice {
+    min-height: 9.5rem;
+  }
+
+  .game .hand-cards {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* À 320 px, le plus long nom, « Extraterrestre », tient juste sur une ligne. */
+@media (width < 22rem) {
+  .hand-cards .card-name {
+    letter-spacing: -0.04em;
+  }
 }
